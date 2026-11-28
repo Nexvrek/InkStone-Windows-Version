@@ -356,6 +356,9 @@
 
                     <MenuBarItem Title="帮助">
                         <MenuFlyoutItem Text="键盘快捷键…" Click="MenuShortcuts_Click" />
+                        <MenuFlyoutItem Text="调试检测…" Click="MenuDiagnostics_Click"
+                            AutomationProperties.AutomationId="MenuDiagnostics"
+                            AutomationProperties.Name="调试检测" />
                         <MenuFlyoutItem Text="关于砚绘 InkStone" Click="MenuAbout_Click"
                             AutomationProperties.AutomationId="MenuAbout" />
                     </MenuBarItem>

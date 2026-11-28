@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 using Windows.System;
 using Windows.UI.Core;
+using InkStone.App.Diagnostics;
 using InkStone.App.Models;
 using InkStone.App.Native;
 
@@ -102,6 +103,7 @@ public sealed partial class CanvasControl : UserControl
     private readonly DispatcherTimer _antsTimer;
     private readonly DispatcherTimer _airbrushTimer;
     private readonly DispatcherTimer _toastTimer;
+    private readonly DispatcherTimer _diagnosticHeartbeatTimer;
 
     public CanvasControl()
     {
@@ -120,6 +122,11 @@ public sealed partial class CanvasControl : UserControl
             _toastTimer.Stop();
             MessageBanner.Visibility = Visibility.Collapsed;
         };
+
+        // Only runs while detailed logging is enabled; gives the watchdog thread a
+        // signal that the UI thread is alive even when the canvas is idle.
+        _diagnosticHeartbeatTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        _diagnosticHeartbeatTimer.Tick += (_, _) => DebugLog.IdleHeartbeat();
 
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
@@ -227,6 +234,7 @@ public sealed partial class CanvasControl : UserControl
 
     private void OnDeviceLost()
     {
+        DebugLog.Marker("GPU 设备丢失，画布重置");
         StopIndependentPenInput();
         _isPanelAttached = false;
         StopFrameCallbacks();
@@ -236,8 +244,10 @@ public sealed partial class CanvasControl : UserControl
 
     private bool OnDeviceRestored()
     {
+        if (DebugLog.Enabled) DebugLog.Trace("gpu", $"尝试恢复画布面板 loaded={IsLoaded}");
         if (!IsLoaded) return true;
         EnsurePanelAttached();
+        if (DebugLog.Enabled) DebugLog.Trace("gpu", $"画布面板恢复结果 attached={_isPanelAttached}");
         return _isPanelAttached;
     }
 
@@ -260,8 +270,23 @@ public sealed partial class CanvasControl : UserControl
     }
 
     // ── Lifecycle & G-Sync-Safe D3D12 Presentation ───────────────────────────
+    private void OnDebugLogChanged()
+    {
+        if (DispatcherQueue.HasThreadAccess) UpdateDiagnosticHeartbeatTimer();
+        else DispatcherQueue.TryEnqueue(UpdateDiagnosticHeartbeatTimer);
+    }
+
+    private void UpdateDiagnosticHeartbeatTimer()
+    {
+        if (DebugLog.Enabled && IsLoaded && !_diagnosticHeartbeatTimer.IsEnabled) _diagnosticHeartbeatTimer.Start();
+        else if ((!DebugLog.Enabled || !IsLoaded) && _diagnosticHeartbeatTimer.IsEnabled) _diagnosticHeartbeatTimer.Stop();
+    }
+
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        DebugLog.Marker("画布加载");
+        DebugLog.Changed += OnDebugLogChanged;
+        UpdateDiagnosticHeartbeatTimer();
         EnsurePanelAttached();
         FitToWindow();
         UpdateAntsTimer();
@@ -293,6 +318,9 @@ public sealed partial class CanvasControl : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        DebugLog.Marker("画布卸载");
+        DebugLog.Changed -= OnDebugLogChanged;
+        _diagnosticHeartbeatTimer.Stop();
         StopIndependentPenInput();
         ClearPointerHover();
         CancelActiveGesture();
@@ -329,7 +357,13 @@ public sealed partial class CanvasControl : UserControl
         nint unk = SwapChainPanelInterop.GetSwapChainPanelUnknown(SurfacePanel);
         try
         {
+            long startTicks = DebugLog.NowTicks();
             InkStatus st = _viewModel.Session.AttachPanel(unk, wPx, hPx, scaleX, scaleY);
+            if (DebugLog.Enabled)
+            {
+                DebugLog.Trace("present", $"attach_panel 结果={st} 像素={wPx}x{hPx} 缩放={scaleX:0.00}x{scaleY:0.00} " +
+                    $"耗时={DebugLog.MillisecondsSince(startTicks):0.000}ms");
+            }
             if (st == InkStatus.Ok)
             {
                 _isPanelAttached = true;
@@ -346,9 +380,19 @@ public sealed partial class CanvasControl : UserControl
     {
         if (_isRenderingHooked || !IsLoaded || !_isPanelAttached ||
             _viewModel is not { IsGalleryVisible: false } viewModel ||
-            (!_viewportUpdatePending && !viewModel.Session.IsPresentDirty())) return;
+            (!_viewportUpdatePending && !viewModel.Session.IsPresentDirty()))
+        {
+            if (DebugLog.Enabled)
+            {
+                DebugLog.Trace("frame", $"跳过帧请求 hooked={_isRenderingHooked} loaded={IsLoaded} " +
+                    $"attached={_isPanelAttached} gallery={_viewModel?.IsGalleryVisible} " +
+                    $"viewportPending={_viewportUpdatePending} dirty={_viewModel?.Session.IsPresentDirty()}");
+            }
+            return;
+        }
         CompositionTarget.Rendering += OnCompositionTargetRendering;
         _isRenderingHooked = true;
+        DebugLog.Trace("frame", "挂接 CompositionTarget.Rendering");
     }
 
     private void StopFrameCallbacks()
@@ -356,12 +400,23 @@ public sealed partial class CanvasControl : UserControl
         if (!_isRenderingHooked) return;
         CompositionTarget.Rendering -= OnCompositionTargetRendering;
         _isRenderingHooked = false;
+        DebugLog.Trace("frame", "解除 CompositionTarget.Rendering");
     }
+
+    private long _lastFrameTicks;
+    private long _frameCount;
 
     private void OnCompositionTargetRendering(object? sender, object e)
     {
+        DebugLog.Heartbeat("frame");
+        long startTicks = DebugLog.Enabled ? DebugLog.NowTicks() : 0;
+        bool viewportSubmitted = false;
+        bool dirtyBefore = false;
+        bool presented = false;
+
         if (_isPanelAttached && _viewModel is { IsGalleryVisible: false } viewModel)
         {
+            viewportSubmitted = _viewportUpdatePending;
             if (_viewportUpdatePending)
             {
                 _viewportUpdatePending = false;
@@ -369,18 +424,44 @@ public sealed partial class CanvasControl : UserControl
             }
 
             var session = viewModel.Session;
-            if (session.IsPresentDirty() && session.RenderIfDirty(out bool presented) == InkStatus.Ok)
+            dirtyBefore = session.IsPresentDirty();
+            if (dirtyBefore && session.RenderIfDirty(out presented) == InkStatus.Ok)
             {
                 if (presented && !_penStartRequested) StartIndependentPenInput();
-                if (session.IsPresentDirty()) return; // DXGI is busy; retry on the next composition tick.
+                if (session.IsPresentDirty()) // DXGI is busy; retry on the next composition tick.
+                {
+                    LogFrame(startTicks, viewportSubmitted, dirtyBefore, presented, retrying: true);
+                    return;
+                }
             }
-            if (_viewportUpdatePending) return;
+            if (_viewportUpdatePending)
+            {
+                LogFrame(startTicks, viewportSubmitted, dirtyBefore, presented, retrying: false);
+                return;
+            }
         }
+        LogFrame(startTicks, viewportSubmitted, dirtyBefore, presented, retrying: false);
         StopFrameCallbacks();
+    }
+
+    private void LogFrame(long startTicks, bool viewportSubmitted, bool dirtyBefore, bool presented, bool retrying)
+    {
+        if (!DebugLog.Enabled || startTicks == 0) return;
+        double sinceLast = _lastFrameTicks == 0 ? 0 : DebugLog.MillisecondsSince(_lastFrameTicks);
+        _lastFrameTicks = startTicks;
+        _frameCount++;
+        DebugLog.Trace("frame", $"#{_frameCount} 距上帧={sinceLast:0.000}ms 本帧耗时={DebugLog.MillisecondsSince(startTicks):0.000}ms " +
+            $"dirty={dirtyBefore} viewport={viewportSubmitted} presented={presented} retry={retrying}");
     }
 
     private void OnSurfaceSizeChanged(object sender, SizeChangedEventArgs e)
     {
+        if (DebugLog.Enabled)
+        {
+            DebugLog.Trace("present", $"SurfacePanel 尺寸变化 {e.NewSize.Width:0.0}x{e.NewSize.Height:0.0} " +
+                $"DPI 缩放={SurfacePanel.CompositionScaleX:0.00}x{SurfacePanel.CompositionScaleY:0.00} " +
+                $"attached={_isPanelAttached}");
+        }
         if (!_isPanelAttached)
         {
             EnsurePanelAttached();
@@ -418,6 +499,11 @@ public sealed partial class CanvasControl : UserControl
 
     private void OnCompositionScaleChanged(SwapChainPanel sender, object args)
     {
+        if (DebugLog.Enabled)
+        {
+            DebugLog.Trace("present", $"CompositionScale 变化 {SurfacePanel.CompositionScaleX:0.00}x{SurfacePanel.CompositionScaleY:0.00} " +
+                $"尺寸 {SurfacePanel.ActualWidth:0.0}x{SurfacePanel.ActualHeight:0.0}");
+        }
         if (!_isPanelAttached || _viewModel == null) return;
         if (SurfacePanel.ActualWidth < 1 || SurfacePanel.ActualHeight < 1) return;
         float sx = MathF.Max(1f, SurfacePanel.CompositionScaleX);
@@ -461,7 +547,12 @@ public sealed partial class CanvasControl : UserControl
             _lastAirbrushSec = now;
             var holdSample = _lastPenSample;
             holdSample.Timestamp = now;
+            long startTicks = DebugLog.NowTicks();
             _viewModel.Session.AirbrushHold(in holdSample, elapsed);
+            if (DebugLog.Enabled)
+            {
+                DebugLog.Trace("airbrush", $"hold 间隔={elapsed * 1000:0.0}ms 调用耗时={DebugLog.MillisecondsSince(startTicks):0.000}ms");
+            }
             RequestFrame();
         }
     }
@@ -600,6 +691,7 @@ public sealed partial class CanvasControl : UserControl
 
     private void SubmitViewport(StudioViewModel viewModel)
     {
+        long submitTicks = DebugLog.NowTicks();
         bool isDark = ActualTheme == ElementTheme.Dark;
         var matte = isDark ? InkColor.FromHex(0x1F2022) : InkColor.FromHex(0xE5E6E8);
         var vp = new InkViewport
@@ -620,6 +712,11 @@ public sealed partial class CanvasControl : UserControl
         viewModel.UpdateViewportMetrics(PixelZoom, ScreenRotation, _flippedH, _flippedV);
         RefreshTransformOverlay();
         RefreshCursorOverlay();
+        if (DebugLog.Enabled)
+        {
+            DebugLog.Trace("present", $"SubmitViewport 耗时={DebugLog.MillisecondsSince(submitTicks):0.000}ms " +
+                $"zoom={_zoom:0.000} offset={_offset.X:0.0},{_offset.Y:0.0} rotation={_rotation:0.000}");
+        }
     }
 
     // ── Pointer, High-Frequency Windows Pen & Touch Input ───────────────────
@@ -687,6 +784,8 @@ public sealed partial class CanvasControl : UserControl
 
     private void HandlePointerPressed(CanvasPointerEvent e)
     {
+        DebugLog.Heartbeat("press");
+        using var pressScope = DebugLog.Measure("input", "HandlePointerPressed");
         _compositionTouchpad?.StopInertia();
         _touchpadRotation?.Reset();
         if (_viewModel == null || _gesture != GestureState.Idle) return;
@@ -699,6 +798,12 @@ public sealed partial class CanvasControl : UserControl
         RefreshCursorOverlay();
         _pressView = view;
         _panStartOffset = _offset;
+        if (DebugLog.Enabled)
+        {
+            DebugLog.Trace("input", $"press id={pt.PointerId} device={pt.PointerDeviceType} tool={_viewModel.ActiveTool} " +
+                $"view={view.X:0.0},{view.Y:0.0} doc={doc.X:0.0},{doc.Y:0.0} pressure={pt.Pressure:0.000} " +
+                $"delay={(e.ReceivedTicks == 0 ? 0 : DebugLog.MillisecondsSince(e.ReceivedTicks)):0.000}ms");
+        }
 
         // Middle mouse button always pans
         if (pt.IsMiddleButtonPressed)
@@ -897,11 +1002,19 @@ public sealed partial class CanvasControl : UserControl
 
     private void HandlePointerMoved(CanvasPointerEvent e)
     {
+        DebugLog.Heartbeat("move");
+        using var moveScope = DebugLog.Measure("input", "HandlePointerMoved");
         if (_viewModel == null) return;
         var pt = e.Current;
         Point view = pt.Position;
         Point doc = ViewToDoc(view);
         UpdatePointerHover(pt);
+        if (DebugLog.Enabled)
+        {
+            DebugLog.Trace("input", $"move id={pt.PointerId} gesture={_gesture} doc={doc.X:0.0},{doc.Y:0.0} " +
+                $"pressure={pt.Pressure:0.000} contact={pt.IsInContact} " +
+                $"delay={(e.ReceivedTicks == 0 ? 0 : DebugLog.MillisecondsSince(e.ReceivedTicks)):0.000}ms");
+        }
 
         if (_gesture == GestureState.Idle || _activePointerId != pt.PointerId)
         {
@@ -985,6 +1098,8 @@ public sealed partial class CanvasControl : UserControl
 
     private void HandlePointerReleased(CanvasPointerEvent e)
     {
+        DebugLog.Heartbeat("release");
+        using var releaseScope = DebugLog.Measure("input", "HandlePointerReleased");
         if (_viewModel == null) return;
         var pt = e.Current;
         if (_activePointerId != pt.PointerId) return;
@@ -992,6 +1107,11 @@ public sealed partial class CanvasControl : UserControl
 
         Point view = pt.Position;
         Point doc = ViewToDoc(view);
+        if (DebugLog.Enabled)
+        {
+            DebugLog.Trace("input", $"release id={pt.PointerId} gesture={_gesture} doc={doc.X:0.0},{doc.Y:0.0} " +
+                $"delay={(e.ReceivedTicks == 0 ? 0 : DebugLog.MillisecondsSince(e.ReceivedTicks)):0.000}ms");
+        }
 
         switch (_gesture)
         {
@@ -1176,7 +1296,14 @@ public sealed partial class CanvasControl : UserControl
         var batch = buffer[..written];
         _lastPenSample = batch[^1];
         _hasLastPenSample = true;
+        long pushTicks = DebugLog.NowTicks();
         _viewModel.Session.PushStrokeSamples(batch, out _lastStrokeAngle);
+        if (DebugLog.Enabled)
+        {
+            DebugLog.Trace("stroke", $"raw={raw.Length} 推送={written} " +
+                $"ts={batch[0].Timestamp:0.000}..{batch[^1].Timestamp:0.000} " +
+                $"push 耗时={DebugLog.MillisecondsSince(pushTicks):0.000}ms");
+        }
         var profile = _viewModel.BrushProfile;
         _viewModel.LiveTipDirectionRadians = _viewModel.ActiveTool == InkTool.Brush &&
             profile.IsFollowDirection && _lastPenSample.IsEraser == 0

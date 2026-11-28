@@ -15,6 +15,7 @@ using Windows.Storage.Pickers;
 using Windows.System;
 using Windows.UI.Core;
 using WinRT.Interop;
+using InkStone.App.Diagnostics;
 using InkStone.App.Models;
 using InkStone.App.Native;
 using InkStone.App.Views;
@@ -93,6 +94,7 @@ public sealed partial class MainWindow : Window
         Activated += (_, args) =>
         {
             bool active = args.WindowActivationState != WindowActivationState.Deactivated;
+            DebugLog.Trace("window", $"激活状态={args.WindowActivationState}");
             Studio.CanvasControl.SetWindowActive(active);
             if (active && ViewModel.IsGalleryVisible && !ViewModel.GalleryOperationPending)
             {
@@ -104,12 +106,15 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += (_, args) => args.Cancel = !ViewModel.SaveDocumentSilent();
         Closed += (_, _) =>
         {
+            DebugLog.Marker("主窗口关闭");
             _referenceImage?.Close();
             _themeSettings.Changed -= OnSystemThemeChanged;
             Studio.CloseAllFloatingPanels();
             ViewModel.Dispose();
         };
 
+        DebugLog.Marker("主窗口创建");
+        DebugLog.WriteGpuInfo(ViewModel.Session.GetGpuInfoJson());
         SyncChrome();
 
         if (runDemoStrokes)
@@ -810,6 +815,115 @@ public sealed partial class MainWindow : Window
     }
 
     private void MenuShortcuts_Click(object sender, RoutedEventArgs e) => ViewModel.RequestShortcutsDialog();
+
+    private async void MenuDiagnostics_Click(object sender, RoutedEventArgs e)
+    {
+        if (WindowRootGrid.XamlRoot == null) return;
+
+        var statusText = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            IsTextSelectionEnabled = true,
+            Margin = new Thickness(0, 4, 0, 0),
+        };
+
+        void RefreshStatus()
+        {
+            if (!DebugLog.Enabled)
+            {
+                statusText.Text = "状态：未开启";
+                return;
+            }
+            string path = DebugLog.CurrentFilePath ?? DebugLog.LogDirectory;
+            statusText.Text = $"状态：记录中\n日志文件：{path}\n已写入 {DebugLog.LinesWritten:N0} 行 · " +
+                $"{DebugLog.BytesWritten / 1024.0:N1} KB" +
+                (DebugLog.DroppedLines > 0 ? $"\n因写入过快丢弃 {DebugLog.DroppedLines:N0} 行" : string.Empty);
+        }
+
+        var toggle = new ToggleSwitch
+        {
+            Header = "详细日志",
+            OnContent = "开启",
+            OffContent = "关闭",
+            IsOn = DebugLog.Enabled,
+        };
+
+        bool suppressToggle = false;
+        toggle.Toggled += (_, _) =>
+        {
+            if (suppressToggle) return;
+            try
+            {
+                DebugLog.SetEnabled(toggle.IsOn,
+                    toggle.IsOn ? "用户在「帮助 → 调试检测」中开启" : "用户在「帮助 → 调试检测」中关闭");
+            }
+            catch (Exception ex)
+            {
+                suppressToggle = true;
+                toggle.IsOn = !toggle.IsOn;
+                suppressToggle = false;
+                statusText.Text = $"无法写入日志：{ex.Message}";
+                return;
+            }
+            RefreshStatus();
+        };
+
+        var openFolder = new Button { Content = "打开日志文件夹" };
+        openFolder.Click += async (_, _) =>
+        {
+            try
+            {
+                Directory.CreateDirectory(DebugLog.LogDirectory);
+                await Launcher.LaunchFolderPathAsync(DebugLog.LogDirectory);
+            }
+            catch (Exception ex)
+            {
+                statusText.Text = $"无法打开日志文件夹：{ex.Message}";
+            }
+        };
+
+        var clearLogs = new Button { Content = "清空日志", Margin = new Thickness(8, 0, 0, 0) };
+        clearLogs.Click += (_, _) =>
+        {
+            try
+            {
+                DebugLog.ClearLogs();
+            }
+            catch (Exception ex)
+            {
+                statusText.Text = $"清空日志失败：{ex.Message}";
+                return;
+            }
+            RefreshStatus();
+        };
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal };
+        actions.Children.Add(openFolder);
+        actions.Children.Add(clearLogs);
+
+        var details = new StackPanel { Spacing = 8 };
+        details.Children.Add(new TextBlock
+        {
+            Text = "开启后会记录笔输入事件、帧调度间隔、引擎调用耗时和自动恢复副本的抓取过程，" +
+                "用于排查下笔卡顿、掉帧或卡死。日志写入后台线程，但持续记录仍会增加少量开销；" +
+                "排查结束后请关闭。日志只保存在本机。",
+            TextWrapping = TextWrapping.Wrap,
+        });
+        details.Children.Add(toggle);
+        details.Children.Add(statusText);
+        details.Children.Add(actions);
+        RefreshStatus();
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = WindowRootGrid.XamlRoot,
+            Title = "调试检测",
+            CloseButtonText = "关闭",
+            DefaultButton = ContentDialogButton.Close,
+            Content = new ScrollViewer { Content = details, MaxHeight = 420 },
+        };
+        await dialog.ShowAsync();
+    }
 
     private async void MenuAbout_Click(object sender, RoutedEventArgs e)
     {

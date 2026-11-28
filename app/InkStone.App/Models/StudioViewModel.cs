@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using InkStone.App.Diagnostics;
 using InkStone.App.Native;
 
 namespace InkStone.App.Models;
@@ -55,6 +57,24 @@ public sealed partial class StudioViewModel : ObservableObject, IDisposable
         RefreshTemplates(2560, 1440);
         SyncFromEngine();
         RefreshGallery();
+        PropertyChanged += OnDiagnosticPropertyChanged;
+    }
+
+    // ── Diagnostics ──────────────────────────────────────────────────────────
+    private static readonly HashSet<string> DiagnosticProperties = new(StringComparer.Ordinal)
+    {
+        nameof(ActiveTool), nameof(BrushFamily), nameof(SelectedPresetTitle), nameof(BrushSize),
+        nameof(BrushOpacity), nameof(PigmentMixing), nameof(IsGalleryVisible), nameof(DocumentTitle),
+        nameof(IsDocumentDirty), nameof(HasSelection), nameof(HasFloatingTransform), nameof(IsEditingMask),
+    };
+
+    private void OnDiagnosticPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (!DebugLog.Enabled || e.PropertyName is not { } name || !DiagnosticProperties.Contains(name)) return;
+        object? value;
+        try { value = GetType().GetProperty(name)?.GetValue(this); }
+        catch (Exception ex) { value = $"<读取失败: {ex.GetType().Name}>"; }
+        DebugLog.Trace("model", $"{name} = {value}");
     }
 
     public void Dispose()
@@ -377,6 +397,8 @@ public sealed partial class StudioViewModel : ObservableObject, IDisposable
 
     public void SyncFromEngine()
     {
+        long syncTicks = DebugLog.NowTicks();
+        if (DebugLog.Enabled) DebugLog.Trace("model", ">> SyncFromEngine");
         if (Session.TryGetDocumentInfo(out InkDocumentInfo info))
         {
             DocumentWidth = info.Width;
@@ -421,6 +443,11 @@ public sealed partial class StudioViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(WindowTitleText));
         OnPropertyChanged(nameof(ActiveLayer));
         StateSynced?.Invoke();
+        if (DebugLog.Enabled)
+        {
+            DebugLog.Trace("model", $"SyncFromEngine 耗时={DebugLog.MillisecondsSince(syncTicks):0.000}ms " +
+                $"图层={Layers.Count} undo={CanUndo} redo={CanRedo} dirty={IsDocumentDirty}");
+        }
     }
 
     private void RebuildLayerList()
@@ -537,8 +564,11 @@ public sealed partial class StudioViewModel : ObservableObject, IDisposable
 
     public void ApplyActiveBrushToEngine()
     {
+        bool trace = DebugLog.Enabled;
+        long ticks = trace ? DebugLog.NowTicks() : 0;
         Session.SetBrushSettings(BuildNativeBrushSettings());
         Session.SetEraserSettings(BuildNativeEraserSettings());
+        if (trace) DebugLog.Trace("model", $"ApplyActiveBrushToEngine 耗时={DebugLog.MillisecondsSince(ticks):0.000}ms");
     }
 
     public void SelectTool(InkTool tool)
@@ -1017,8 +1047,23 @@ public sealed partial class StudioViewModel : ObservableObject, IDisposable
     public void SelectLayerMask(Guid id, InkMaskOp op = InkMaskOp.Replace) { Session.SelectFromLayerMask(id, op); SyncFromEngine(); NotifyCanvasRedraw(); }
 
     // ── Edit, Selection & Transform Commands ─────────────────────────────────
-    [RelayCommand] public void Undo() { Session.Undo(); SyncFromEngine(); NotifyCanvasRedraw(); }
-    [RelayCommand] public void Redo() { Session.Redo(); SyncFromEngine(); NotifyCanvasRedraw(); }
+    [RelayCommand] public void Undo()
+    {
+        long ticks = DebugLog.NowTicks();
+        Session.Undo();
+        SyncFromEngine();
+        NotifyCanvasRedraw();
+        if (DebugLog.Enabled) DebugLog.Trace("model", $"Undo 总耗时={DebugLog.MillisecondsSince(ticks):0.000}ms");
+    }
+
+    [RelayCommand] public void Redo()
+    {
+        long ticks = DebugLog.NowTicks();
+        Session.Redo();
+        SyncFromEngine();
+        NotifyCanvasRedraw();
+        if (DebugLog.Enabled) DebugLog.Trace("model", $"Redo 总耗时={DebugLog.MillisecondsSince(ticks):0.000}ms");
+    }
     [RelayCommand] public void SelectAll() { Session.SelectAll(); SyncFromEngine(); NotifyCanvasRedraw(); }
     [RelayCommand] public void ClearSelection() { Session.ClearSelection(); SyncFromEngine(); NotifyCanvasRedraw(); }
     [RelayCommand] public void InvertSelection() { Session.InvertSelection(); SyncFromEngine(); NotifyCanvasRedraw(); }

@@ -1,3 +1,4 @@
+using InkStone.App.Diagnostics;
 using InkStone.App.Native;
 
 namespace InkStone.App.Models;
@@ -57,18 +58,33 @@ public sealed unsafe partial class InkStoneSession
         nint snapshot;
         ulong revision;
         long generation;
+        long totalTicks = DebugLog.NowTicks();
+        long waitTicks = totalTicks;
+        if (DebugLog.Enabled) DebugLog.Trace("recovery", ">> capture_recovery（等待会话锁）");
         lock (_sync)
         {
             if (_disposed || _recovering || _engine == 0) return;
             generation = _documentGeneration;
+            long captureTicks = DebugLog.NowTicks();
             InkStatus status = InkStoneNative.inkstone_doc_capture_recovery(_engine, _checkpointRevision, out snapshot, out revision);
+            if (DebugLog.Enabled)
+            {
+                DebugLog.Trace("recovery", $"capture 等锁={DebugLog.MillisecondsSince(waitTicks):0.000}ms " +
+                    $"capture={DebugLog.MillisecondsSince(captureTicks):0.000}ms status={status} revision={revision}");
+            }
             if (status != InkStatus.Ok) { ReportCheckpointFailure(); return; }
             if (snapshot == 0) return;
         }
 
         // The native snapshot owns only CPU data. Save in the background even if the
         // user opens another painting or the old GPU disappears during compression.
+        long writeTicks = DebugLog.NowTicks();
         bool written = InkStoneNative.inkstone_doc_write_recovery(snapshot, path) == InkStatus.Ok;
+        if (DebugLog.Enabled)
+        {
+            DebugLog.Trace("recovery", $"write_recovery 耗时={DebugLog.MillisecondsSince(writeTicks):0.000}ms " +
+                $"written={written} 文件={Path.GetFileName(path)} 总耗时={DebugLog.MillisecondsSince(totalTicks):0.000}ms");
+        }
         lock (_sync)
         {
             if (_disposed || generation != _documentGeneration || !written)

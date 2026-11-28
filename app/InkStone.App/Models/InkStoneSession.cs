@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using InkStone.App.Diagnostics;
 using InkStone.App.Native;
 
 namespace InkStone.App.Models;
@@ -141,12 +142,21 @@ public sealed unsafe partial class InkStoneSession : IDisposable
 
     public InkStatus RenderIfDirty(out bool presented)
     {
+        bool trace = DebugLog.Enabled;
+        long waitTicks = trace ? DebugLog.NowTicks() : 0;
+        if (trace) DebugLog.Trace("engine", ">> render_if_dirty");
         lock (_sync)
         {
             presented = false;
             if (_engine == 0) return InkStatus.ErrInvalidState;
+            long callTicks = trace ? DebugLog.NowTicks() : 0;
             var status = InkStoneNative.inkstone_present_render_if_dirty(_engine, out byte result);
             presented = result != 0;
+            if (trace)
+            {
+                DebugLog.Trace("engine", $"<< render_if_dirty 等锁={DebugLog.MillisecondsSince(waitTicks):0.000}ms " +
+                    $"native={DebugLog.MillisecondsSince(callTicks):0.000}ms presented={presented} status={status}");
+            }
             return status;
         }
     }
@@ -366,11 +376,20 @@ public sealed unsafe partial class InkStoneSession : IDisposable
     // Strokes
     public InkStatus BeginStroke(InkTool tool, uint grainSeed = 0)
     {
+        bool trace = DebugLog.Enabled;
+        long waitTicks = trace ? DebugLog.NowTicks() : 0;
+        if (trace) DebugLog.Trace("engine", $">> stroke_begin tool={tool}");
         lock (_sync)
         {
             if (_engine == 0) return InkStatus.ErrInvalidState;
+            long callTicks = trace ? DebugLog.NowTicks() : 0;
             InkStatus st = InkStoneNative.inkstone_stroke_begin(_engine, tool, grainSeed);
             DrainNotificationsLocked();
+            if (trace)
+            {
+                DebugLog.Trace("engine", $"<< stroke_begin tool={tool} 等锁={DebugLog.MillisecondsSince(waitTicks):0.000}ms " +
+                    $"native={DebugLog.MillisecondsSince(callTicks):0.000}ms status={st}");
+            }
             return st;
         }
     }
@@ -381,12 +400,24 @@ public sealed unsafe partial class InkStoneSession : IDisposable
     {
         angle = 0;
         if (samples.IsEmpty) return InkStatus.Ok;
+        bool trace = DebugLog.Enabled;
+        long waitTicks = trace ? DebugLog.NowTicks() : 0;
+        if (trace) DebugLog.Trace("engine", $">> push_samples n={samples.Length}");
         lock (_sync)
         {
             if (_engine == 0) return InkStatus.ErrInvalidState;
             fixed (InkPenSample* ptr = samples)
             {
-                return InkStoneNative.inkstone_stroke_push_samples_with_angle(_engine, ptr, (nuint)samples.Length, out angle);
+                long callTicks = trace ? DebugLog.NowTicks() : 0;
+                InkStatus status = InkStoneNative.inkstone_stroke_push_samples_with_angle(
+                    _engine, ptr, (nuint)samples.Length, out angle);
+                if (trace)
+                {
+                    DebugLog.Trace("engine", $"<< push_samples n={samples.Length} " +
+                        $"等锁={DebugLog.MillisecondsSince(waitTicks):0.000}ms " +
+                        $"native={DebugLog.MillisecondsSince(callTicks):0.000}ms status={status}");
+                }
+                return status;
             }
         }
     }
@@ -402,11 +433,20 @@ public sealed unsafe partial class InkStoneSession : IDisposable
 
     public void EndStroke()
     {
+        bool trace = DebugLog.Enabled;
+        long waitTicks = trace ? DebugLog.NowTicks() : 0;
+        if (trace) DebugLog.Trace("engine", ">> stroke_end");
         lock (_sync)
         {
             if (_engine == 0) return;
+            long callTicks = trace ? DebugLog.NowTicks() : 0;
             InkStoneNative.inkstone_stroke_end(_engine);
             DrainNotificationsLocked();
+            if (trace)
+            {
+                DebugLog.Trace("engine", $"<< stroke_end 等锁={DebugLog.MillisecondsSince(waitTicks):0.000}ms " +
+                    $"native+notify={DebugLog.MillisecondsSince(callTicks):0.000}ms");
+            }
         }
     }
 

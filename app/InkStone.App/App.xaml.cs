@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using Microsoft.UI.Xaml;
+using InkStone.App.Diagnostics;
 using InkStone.App.Models;
 
 namespace InkStone.App;
@@ -13,6 +14,7 @@ public partial class App : Application
     public App()
     {
         InitializeComponent();
+        DebugLog.Initialize();
         UnhandledException += OnUnhandledException;
     }
 
@@ -23,6 +25,7 @@ public partial class App : Application
 
         SharedViewModel = new StudioViewModel();
         MainWindowInstance = new MainWindow(SharedViewModel, runDemoStrokes: demoStrokes);
+        MainWindowInstance.Closed += (_, _) => DebugLog.Shutdown();
         MainWindowInstance.Activate();
     }
 
@@ -30,5 +33,6 @@ public partial class App : Application
     {
         // Keep crash diagnostics clear while avoiding silent swallowing on fatal errors
         System.Diagnostics.Debug.WriteLine($"[InkStone] Unhandled exception: {e.Exception}");
+        DebugLog.WriteFatal("App.UnhandledException", e.Exception);
     }
 }

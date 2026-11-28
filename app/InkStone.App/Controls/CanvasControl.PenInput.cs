@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using InkStone.App.Diagnostics;
 using InkStone.App.Models;
 using InkStone.App.Native;
 using Microsoft.UI.Dispatching;
@@ -40,6 +41,8 @@ public sealed partial class CanvasControl
         private readonly CanvasPoint[]? _history;
         public CanvasPoint Current { get; }
         public VirtualKeyModifiers Modifiers { get; }
+        /// <summary>Capture time used to measure how long the event waited for the UI thread.</summary>
+        public long ReceivedTicks { get; }
 
         public CanvasPointerEvent(SwapChainPanel panel, PointerRoutedEventArgs routed)
         {
@@ -47,6 +50,7 @@ public sealed partial class CanvasControl
             _routed = routed;
             Current = CanvasPoint.Read(routed.GetCurrentPoint(panel));
             Modifiers = routed.KeyModifiers;
+            ReceivedTicks = DebugLog.Enabled ? DebugLog.NowTicks() : 0;
         }
 
         public CanvasPointerEvent(CanvasPoint current, VirtualKeyModifiers modifiers, CanvasPoint[] history)
@@ -54,6 +58,7 @@ public sealed partial class CanvasControl
             Current = current;
             Modifiers = modifiers;
             _history = history;
+            ReceivedTicks = DebugLog.Enabled ? DebugLog.NowTicks() : 0;
         }
 
         public void Capture() { if (_routed != null) _panel!.CapturePointer(_routed.Pointer); }
@@ -108,9 +113,11 @@ public sealed partial class CanvasControl
             if (lifetime != _penLifetime) return;
             _penInput = new IndependentPenInput(this, SurfacePanel, DispatcherQueue);
             _penInput.SetCursorSuppressed(_isPenCursorSuppressed);
+            DebugLog.Trace("pen.thread", "已创建独立笔输入源（InputPointerSource）");
         }
         catch (Exception ex)
         {
+            DebugLog.Trace("pen.thread", $"独立笔输入源创建失败，回退到路由输入：{ex.GetType().Name}: {ex.Message}");
             Debug.WriteLine($"[InkStone] Independent pen input unavailable: {ex}");
         }
     }
@@ -128,8 +135,25 @@ public sealed partial class CanvasControl
     private void OnIndependentPen(IndependentPenInput input, int epoch, PenEvent kind, CanvasPointerEvent e)
     {
         if (input != _penInput || epoch != _penEpoch || !_isWindowActive ||
-            _viewModel is not { IsGalleryVisible: false } || !IsLoaded) return;
+            _viewModel is not { IsGalleryVisible: false } || !IsLoaded)
+        {
+            if (DebugLog.Enabled)
+            {
+                DebugLog.Trace("pen.ui", $"丢弃 evt={kind} id={e.Current.PointerId} " +
+                    $"reason={(input != _penInput ? "source-changed" : epoch != _penEpoch ? "epoch" : !_isWindowActive ? "inactive" : !IsLoaded ? "unloaded" : "gallery")}");
+            }
+            return;
+        }
         uint id = e.Current.PointerId;
+        if (DebugLog.Enabled)
+        {
+            var p = e.Current;
+            double queueDelay = e.ReceivedTicks == 0 ? 0 : DebugLog.MillisecondsSince(e.ReceivedTicks);
+            DebugLog.Trace("pen.ui", $"evt={kind} id={id} ts={p.Timestamp} frame={p.FrameId} " +
+                $"pos={p.Position.X:0.00},{p.Position.Y:0.00} pressure={p.Pressure:0.000} " +
+                $"tilt={p.XTilt:0.0},{p.YTilt:0.0} contact={p.IsInContact} erase={p.IsEraser} " +
+                $"queueDelay={queueDelay:0.000}ms");
+        }
         switch (kind)
         {
             case PenEvent.Entered: HandlePointerEntered(e); break;
@@ -156,6 +180,7 @@ public sealed partial class CanvasControl
         private InputPointerSource? _source;
         private InputCursor? _defaultCursor;
         private InputCursor? _transparentCursor;
+        private long _lastInputTimestamp;
 
         public IndependentPenInput(CanvasControl canvas, SwapChainPanel panel, DispatcherQueue uiQueue)
         {
@@ -183,6 +208,7 @@ public sealed partial class CanvasControl
             }
             catch (Exception ex)
             {
+                DebugLog.Trace("pen.thread", $"InputPointerSource 连接失败，改用路由输入：{ex.GetType().Name}: {ex.Message}");
                 Debug.WriteLine($"[InkStone] Using routed pen input: {ex}");
                 _uiQueue.TryEnqueue(() =>
                 {
@@ -211,9 +237,27 @@ public sealed partial class CanvasControl
             // Snapshot coalesced history while the input message is current.
             bool sample = kind is PenEvent.Pressed or PenEvent.Released ||
                 (kind == PenEvent.Moved && point.IsInContact);
-            var packet = new CanvasPointerEvent(point, e.KeyModifiers,
-                sample ? e.GetIntermediatePoints().Select(CanvasPoint.Read).ToArray() : []);
-            _uiQueue.TryEnqueue(() => _canvas.OnIndependentPen(this, epoch, kind, packet));
+            CanvasPoint[] history = sample
+                ? e.GetIntermediatePoints().Select(CanvasPoint.Read).ToArray()
+                : [];
+            var packet = new CanvasPointerEvent(point, e.KeyModifiers, history);
+            if (DebugLog.Enabled)
+            {
+                // PointerPoint.Timestamp uses its own clock, not Environment.TickCount,
+                // so the useful signal is the delta between consecutive hardware events:
+                // a large jump means the driver/OS stopped delivering packets.
+                double tsDelta = _lastInputTimestamp > 0 && point.Timestamp >= (ulong)_lastInputTimestamp
+                    ? (point.Timestamp - (ulong)_lastInputTimestamp) / 1000.0
+                    : -1;
+                _lastInputTimestamp = (long)point.Timestamp;
+                DebugLog.Trace("pen.thread", $"evt={kind} id={point.PointerId} ts={point.Timestamp} " +
+                    $"frame={point.FrameId} contact={point.IsInContact} canceled={point.IsCanceled} " +
+                    $"hist={history.Length} epoch={epoch} tsDelta={tsDelta:0.000}ms");
+            }
+            if (!_uiQueue.TryEnqueue(() => _canvas.OnIndependentPen(this, epoch, kind, packet)))
+            {
+                DebugLog.Trace("pen.thread", $"UI 队列已关闭，丢弃 evt={kind}");
+            }
             e.Handled = true;
         }
 
@@ -239,12 +283,20 @@ public sealed partial class CanvasControl
                     _source.PointerRoutedAway -= Canceled;
                     _source.PointerRoutedReleased -= Canceled;
                 }
-                catch (Exception ex) { Debug.WriteLine($"[InkStone] Pen source already disconnected: {ex}"); }
+                catch (Exception ex)
+                {
+                    DebugLog.Trace("pen.thread", $"断开笔源时异常：{ex.GetType().Name}: {ex.Message}");
+                    Debug.WriteLine($"[InkStone] Pen source already disconnected: {ex}");
+                }
                 finally
                 {
                     _source = null;
                     try { _panel.CreateCoreIndependentInputSource(InputPointerSourceDeviceKinds.None); }
-                    catch (Exception ex) { Debug.WriteLine($"[InkStone] Detached pen source: {ex}"); }
+                    catch (Exception ex)
+                    {
+                        DebugLog.Trace("pen.thread", $"解除 InputPointerSource 时异常：{ex.GetType().Name}: {ex.Message}");
+                        Debug.WriteLine($"[InkStone] Detached pen source: {ex}");
+                    }
                 }
             });
             return _thread.ShutdownQueueAsync().AsTask();
