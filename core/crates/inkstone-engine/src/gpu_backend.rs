@@ -134,6 +134,13 @@ pub trait GpuBackend: Send + Sync + 'static {
         Ok(buf)
     }
 
+    /// Reads back several whole RGBA8 tiles. The default implementation reads
+    /// them one by one; backends that can share a single submission should
+    /// override it, since a per-tile path costs one queue wait per tile.
+    fn readback_tiles_rgba8(&self, tiles: &[Self::Texture]) -> InkResult<Vec<Vec<u8>>> {
+        tiles.iter().map(|tex| self.readback_tile_rgba8(tex)).collect()
+    }
+
     fn readback_pixel_rgba8(&self, tex: &Self::Texture, x: u32, y: u32) -> InkResult<[u8; 4]> {
         let mut px = [0u8; 4];
         self.readback_rgba8(tex, x, y, 1, 1, &mut px, 4)?;

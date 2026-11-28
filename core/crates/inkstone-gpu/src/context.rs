@@ -1735,6 +1735,140 @@ impl GpuContext {
         Ok(out)
     }
 
+    /// Reads back the full contents of several textures in a single submission.
+    ///
+    /// The single-texture path pays one submission, one fence wait and one `Map`
+    /// per texture, so callers that need dozens of tiles at once repeat that
+    /// latency dozens of times while holding the device lock. Here every copy
+    /// goes into one command list, followed by one fence wait and one `Map`,
+    /// with each texture placed at a 512-byte-aligned offset inside the shared
+    /// readback buffer. Results are returned in the order of `srcs`.
+    pub fn read_tile_bytes_batch(&self, srcs: &[Arc<GpuTexture>]) -> Result<Vec<Vec<u8>>, GpuError> {
+        if srcs.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        struct Placement {
+            footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+            row_bytes: usize,
+            rows: usize,
+        }
+
+        let mut inner = self.inner.lock();
+        let mut placements = Vec::with_capacity(srcs.len());
+        let mut cursor: usize = 0;
+        for src in srcs {
+            if src.width == 0 || src.height == 0 {
+                return Err(GpuError::InvalidArg("Readback source is empty".into()));
+            }
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Alignment: 0,
+                Width: src.width as u64,
+                Height: src.height,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: src.format.dxgi_format(),
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                Flags: D3D12_RESOURCE_FLAG_NONE,
+            };
+            let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+            let mut total_bytes = 0u64;
+            unsafe {
+                inner.device.GetCopyableFootprints(
+                    &desc,
+                    0,
+                    1,
+                    0,
+                    Some(&mut footprint),
+                    None,
+                    None,
+                    Some(&mut total_bytes),
+                );
+            }
+            cursor = align_up(cursor, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT as usize);
+            footprint.Offset = cursor as u64;
+            cursor += total_bytes as usize;
+            placements.push(Placement {
+                footprint,
+                row_bytes: (src.width as usize) * (src.format.bytes_per_pixel() as usize),
+                rows: src.height as usize,
+            });
+        }
+
+        let device = inner.device.clone();
+        let staging = inner.readback.ensure(&device, cursor)?;
+        inner.acquire_and_begin_list(&self.lifecycle)?;
+
+        for (index, src) in srcs.iter().enumerate() {
+            inner.recording_refs.push(src.clone());
+            src.transition(&inner.command_list, D3D12_RESOURCE_STATE_COPY_SOURCE, false);
+            let dst_loc = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::ManuallyDrop::new(Some(staging.clone())),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    PlacedFootprint: placements[index].footprint,
+                },
+            };
+            let src_loc = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::ManuallyDrop::new(Some(src.resource().clone())),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+            };
+            let src_box = D3D12_BOX {
+                left: 0,
+                top: 0,
+                front: 0,
+                right: src.width,
+                bottom: src.height,
+                back: 1,
+            };
+            unsafe {
+                inner
+                    .command_list
+                    .CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, Some(&src_box));
+                let mut d = std::mem::ManuallyDrop::into_inner(dst_loc.pResource);
+                let _ = d.take();
+                let mut s = std::mem::ManuallyDrop::into_inner(src_loc.pResource);
+                let _ = s.take();
+            }
+        }
+
+        let fence = inner.submit_open_list(&self.lifecycle)?;
+        inner.wait_for_fence(fence)?;
+        let completed = inner.completed_fence()?;
+        // Keep exclusive ownership of the shared staging buffer through Unmap.
+        let read_range = D3D12_RANGE {
+            Begin: 0,
+            End: cursor,
+        };
+        let mut mapped = std::ptr::null_mut();
+        unsafe { staging.Map(0, Some(&read_range), Some(&mut mapped)) }
+            .map_err(|e| GpuError::from_hresult("Map batch readback buffer", e))?;
+        let mut outs = Vec::with_capacity(srcs.len());
+        for placement in &placements {
+            let pitch = placement.footprint.Footprint.RowPitch as usize;
+            let base = placement.footprint.Offset as usize;
+            let mut out = vec![0u8; placement.row_bytes * placement.rows];
+            for row in 0..placement.rows {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        mapped.cast::<u8>().add(base + row * pitch),
+                        out.as_mut_ptr().add(row * placement.row_bytes),
+                        placement.row_bytes,
+                    );
+                }
+            }
+            outs.push(out);
+        }
+        let empty_written = D3D12_RANGE { Begin: 0, End: 0 };
+        unsafe { staging.Unmap(0, Some(&empty_written)) };
+        drop(inner);
+        ResourceLifecycle::reclaim_completed_unlocked(&self.lifecycle, completed);
+        Ok(outs)
+    }
+
     pub fn read_pixel_rgba8(&self, src: &Arc<GpuTexture>, x: u32, y: u32) -> Result<[u8; 4], GpuError> {
         let mut px = [0u8; 4];
         self.read_texture_region(src, x, y, 1, 1, &mut px, 4)?;

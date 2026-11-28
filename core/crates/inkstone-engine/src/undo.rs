@@ -417,14 +417,21 @@ impl UndoArchive {
         let mut encoded_payloads: Vec<Option<(Vec<u8>, bool)>> =
             Vec::with_capacity(unique_textures.len());
         let mut solid_overrides: Vec<Option<u32>> = Vec::with_capacity(unique_textures.len());
-        for tex in &unique_textures {
-            let raw = gpu.readback_tile_rgba8(tex)?;
-            if let Some(solid) = constant_pixel(&raw) {
-                encoded_payloads.push(None);
-                solid_overrides.push(Some(solid));
-            } else {
-                encoded_payloads.push(Some(lzfse_compress_block(&raw)));
-                solid_overrides.push(None);
+        // Read the tiles in bounded batches so a stroke touching dozens of tiles
+        // costs a handful of queue waits instead of one per tile. Batch order is
+        // the `unique_textures` order, so payload indices stay unchanged.
+        const READBACK_BATCH: usize = 32;
+        for chunk in unique_textures.chunks(READBACK_BATCH) {
+            let raws = gpu.readback_tiles_rgba8(chunk)?;
+            debug_assert_eq!(raws.len(), chunk.len());
+            for raw in raws {
+                if let Some(solid) = constant_pixel(&raw) {
+                    encoded_payloads.push(None);
+                    solid_overrides.push(Some(solid));
+                } else {
+                    encoded_payloads.push(Some(lzfse_compress_block(&raw)));
+                    solid_overrides.push(None);
+                }
             }
         }
 

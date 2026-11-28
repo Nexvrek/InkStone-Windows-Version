@@ -593,6 +593,77 @@ fn pingpong_fallback_matches_native_output() {
 }
 
 #[test]
+fn batch_tile_readback_matches_individual() {
+    let ctx = GpuContext::new().unwrap();
+
+    // Empty input must not submit anything.
+    assert!(ctx.read_tile_bytes_batch(&[]).unwrap().is_empty());
+
+    // Mix solid fills with content that exercises non-zero row padding slots:
+    // a horizontal gradient, a vertical gradient and a checkerboard.
+    let mut tiles = Vec::with_capacity(40);
+    let mut batch = ctx.begin_batch();
+    for index in 0..40usize {
+        let tile = ctx.create_document_tile().unwrap();
+        match index % 4 {
+            0 => batch.fill_texture(&tile, [index as f32 / 40.0, 0.25, 0.75, 1.0]),
+            1 => {
+                let mut px = Vec::with_capacity(TILE_BYTES);
+                for _y in 0..TILE_SIDE {
+                    for x in 0..TILE_SIDE {
+                        px.extend_from_slice(&[
+                            (x as u8).wrapping_add(index as u8),
+                            (index as u8).wrapping_mul(3),
+                            0x40,
+                            0xff,
+                        ]);
+                    }
+                }
+                batch.upload_texture(&tile, px, TILE_SIDE as usize * 4);
+            }
+            2 => {
+                let mut px = Vec::with_capacity(TILE_BYTES);
+                for y in 0..TILE_SIDE {
+                    for x in 0..TILE_SIDE {
+                        px.extend_from_slice(&[
+                            (y as u8).wrapping_mul(5),
+                            (x as u8) ^ (y as u8),
+                            index as u8,
+                            0xff,
+                        ]);
+                    }
+                }
+                batch.upload_texture(&tile, px, TILE_SIDE as usize * 4);
+            }
+            _ => {
+                let mut px = Vec::with_capacity(TILE_BYTES);
+                for y in 0..TILE_SIDE {
+                    for x in 0..TILE_SIDE {
+                        let on = ((x / 8) + (y / 8)) % 2 == 0;
+                        px.extend_from_slice(if on { &[0xa0, 0xb0, 0xc0, 0xff] } else { &[0x10, 0x20, 0x30, 0xff] });
+                    }
+                }
+                batch.upload_texture(&tile, px, TILE_SIDE as usize * 4);
+            }
+        }
+        tiles.push(tile);
+    }
+    batch.submit_and_wait().unwrap();
+
+    // Batches of 0, 1, 7 and 40 cover the empty, single and cross-batch cases.
+    for count in [0usize, 1, 7, 40] {
+        let subset = &tiles[..count];
+        let batched = ctx.read_tile_bytes_batch(subset).unwrap();
+        assert_eq!(batched.len(), count);
+        for (index, tile) in subset.iter().enumerate() {
+            let single = ctx.read_texture_bytes(tile).unwrap();
+            assert_eq!(batched[index].len(), single.len(), "tile {index} length");
+            assert_eq!(batched[index], single, "tile {index} contents");
+        }
+    }
+}
+
+#[test]
 fn tile_pool_and_presenter_null_safety() {
     let ctx = GpuContext::new().unwrap();
     for _ in 0..64 {

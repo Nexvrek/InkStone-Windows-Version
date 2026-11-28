@@ -329,6 +329,10 @@ impl GpuBackend for D3D12GpuBackend {
         Ok(self.ctx.read_texture_bytes(tex)?)
     }
 
+    fn readback_tiles_rgba8(&self, tiles: &[Self::Texture]) -> InkResult<Vec<Vec<u8>>> {
+        Ok(self.ctx.read_tile_bytes_batch(tiles)?)
+    }
+
     fn readback_pixel_rgba8(&self, tex: &Self::Texture, x: u32, y: u32) -> InkResult<[u8; 4]> {
         Ok(self.ctx.read_pixel_rgba8(tex, x, y)?)
     }
