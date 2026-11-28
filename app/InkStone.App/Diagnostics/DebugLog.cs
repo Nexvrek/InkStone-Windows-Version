@@ -206,6 +206,8 @@ public static class DebugLog
         long lastLoop = Clock.ElapsedTicks;
         int tick = 0;
         using Process process = Process.GetCurrentProcess();
+        long lastAllocated = GC.GetTotalAllocatedBytes(precise: false);
+        long lastRuntimeTicks = Clock.ElapsedTicks;
         while (_enabled)
         {
             // 50 ms polling resolves sub-second stalls without busy-spinning.
@@ -240,10 +242,23 @@ public static class DebugLog
 
             if (tick % 20 == 1)
             {
+                long allocated = GC.GetTotalAllocatedBytes(precise: false);
+                long runtimeTicks = Clock.ElapsedTicks;
+                double intervalSec = (runtimeTicks - lastRuntimeTicks) / (double)Stopwatch.Frequency;
+                double allocRate = intervalSec > 0
+                    ? (allocated - lastAllocated) / intervalSec / 1048576.0
+                    : 0;
+                lastAllocated = allocated;
+                lastRuntimeTicks = runtimeTicks;
+                GCMemoryInfo memory = GC.GetGCMemoryInfo();
+                double lastPauseMs = memory.PauseDurations.Length > 0
+                    ? memory.PauseDurations[0].TotalMilliseconds
+                    : 0;
                 EnqueueRaw(Line("runtime",
                     $"GC g0={GC.CollectionCount(0)} g1={GC.CollectionCount(1)} g2={GC.CollectionCount(2)} " +
-                    $"pause={GC.GetTotalPauseDuration().TotalMilliseconds:0.0}ms " +
-                    $"heap={GC.GetTotalMemory(false) / 1048576.0:0.0}MB " +
+                    $"pause={GC.GetTotalPauseDuration().TotalMilliseconds:0.0}ms lastPause={lastPauseMs:0.0}ms " +
+                    $"heap={GC.GetTotalMemory(false) / 1048576.0:0.0}MB live={memory.HeapSizeBytes / 1048576.0:0.0}MB " +
+                    $"alloc={allocRate:0.0}MB/s gen={memory.Generation} " +
                     $"threadpool={ThreadPool.ThreadCount} pending={ThreadPool.PendingWorkItemCount} " +
                     $"cpu={process.TotalProcessorTime.TotalSeconds:0.0}s"));
             }
@@ -349,6 +364,8 @@ public static class DebugLog
         sb.AppendLine($"操作系统: {Environment.OSVersion.VersionString}  ({Environment.OSVersion.Version})");
         sb.AppendLine($"运行时: {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}");
         sb.AppendLine($"CPU 逻辑核心: {Environment.ProcessorCount}");
+        sb.AppendLine($"GC 模式: server={System.Runtime.GCSettings.IsServerGC} " +
+            $"latency={System.Runtime.GCSettings.LatencyMode}");
         sb.AppendLine($"机器名: {Environment.MachineName}  用户: {Environment.UserName}");
         sb.AppendLine($"区域: {CultureInfo.CurrentCulture.Name}  时区: {TimeZoneInfo.Local.Id}");
         sb.AppendLine($"日志目录: {LogDirectory}");
