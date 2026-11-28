@@ -16,20 +16,6 @@ using InkStone.App.Native;
 namespace InkStone.App.Controls;
 
 /// <summary>
-/// How pen contact events reach the canvas. All three end up in the same handlers;
-/// they differ only in which thread and which WinUI layer delivers them.
-/// </summary>
-public enum PenInputChannel
-{
-    /// <summary>Independent input source on its own dispatcher thread (default).</summary>
-    DedicatedThread = 0,
-    /// <summary>Independent input source driven by the UI thread's dispatcher.</summary>
-    UiThreadSource = 1,
-    /// <summary>Plain XAML routed pointer events on the UI thread.</summary>
-    Routed = 2,
-}
-
-/// <summary>
 /// Hosts WinUI 3 SwapChainPanel bound to inkstone_core.dll's G-Sync/VRR-safe D3D12 presenter,
 /// synced to CompositionTarget.Rendering (dirty-only present — NEVER spin-renders).
 /// Handles Windows Pen/Ink/Mouse/Touch, smooth pan/zoom/rotate, and vector overlays.
@@ -804,12 +790,8 @@ public sealed partial class CanvasControl : UserControl
         RefreshCursorOverlay();
     }
 
-    private void OnSurfacePointerPressed(object sender, PointerRoutedEventArgs e)
-    {
-        var routed = new CanvasPointerEvent(SurfacePanel, e);
-        ProbeRoutedPointer(PenEvent.Pressed, routed.Current);
-        HandlePointerPressed(routed);
-    }
+    private void OnSurfacePointerPressed(object sender, PointerRoutedEventArgs e) =>
+        HandlePointerPressed(new CanvasPointerEvent(SurfacePanel, e));
 
     private void HandlePointerPressed(CanvasPointerEvent e)
     {
@@ -1026,12 +1008,8 @@ public sealed partial class CanvasControl : UserControl
         e.MarkHandled();
     }
 
-    private void OnSurfacePointerMoved(object sender, PointerRoutedEventArgs e)
-    {
-        var routed = new CanvasPointerEvent(SurfacePanel, e);
-        ProbeRoutedPointer(PenEvent.Moved, routed.Current);
-        HandlePointerMoved(routed);
-    }
+    private void OnSurfacePointerMoved(object sender, PointerRoutedEventArgs e) =>
+        HandlePointerMoved(new CanvasPointerEvent(SurfacePanel, e));
 
     private void HandlePointerMoved(CanvasPointerEvent e)
     {
@@ -1126,12 +1104,8 @@ public sealed partial class CanvasControl : UserControl
         e.MarkHandled();
     }
 
-    private void OnSurfacePointerReleased(object sender, PointerRoutedEventArgs e)
-    {
-        var routed = new CanvasPointerEvent(SurfacePanel, e);
-        ProbeRoutedPointer(PenEvent.Released, routed.Current);
-        HandlePointerReleased(routed);
-    }
+    private void OnSurfacePointerReleased(object sender, PointerRoutedEventArgs e) =>
+        HandlePointerReleased(new CanvasPointerEvent(SurfacePanel, e));
 
     private void HandlePointerReleased(CanvasPointerEvent e)
     {

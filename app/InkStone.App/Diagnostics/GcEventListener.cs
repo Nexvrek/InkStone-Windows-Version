@@ -76,14 +76,18 @@ internal sealed class GcEventListener : EventListener
     /// <summary>Top allocated types since the previous call, with sample count and bytes.</summary>
     public string SnapshotAllocations()
     {
-        if (_allocations.IsEmpty) return string.Empty;
-        var parts = _allocations
+        // Snapshot with the dictionary's own ToArray: LINQ would size its destination
+        // from ICollection.CopyTo, which throws when allocation events add keys in
+        // between, and an unhandled exception here would take down the process.
+        var snapshot = _allocations.ToArray();
+        _allocations.Clear();
+        if (snapshot.Length == 0) return string.Empty;
+        var parts = snapshot
             .OrderByDescending(static pair => pair.Value.Bytes)
             .Take(8)
             .Select(static pair =>
                 $"{ShortName(pair.Key)}x{pair.Value.Count}/{Mb(pair.Value.Bytes)}")
             .ToArray();
-        _allocations.Clear();
         return string.Join(' ', parts);
     }
 
