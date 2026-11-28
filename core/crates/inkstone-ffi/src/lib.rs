@@ -177,8 +177,8 @@ pub unsafe extern "C" fn inkstone_engine_take_stroke_profile(
         }
         let profile = (*engine).inner.lock().last_stroke_profile.clone();
         *out_json = alloc_c_string(format!(
-            "{{\"finishMs\":{:.3},\"recordMs\":{:.3},\"totalMs\":{:.3},\"touchedTiles\":{}}}",
-            profile.finish_ms, profile.record_ms, profile.total_ms, profile.touched_tiles
+            "{{\"finishMs\":{:.3},\"recordMs\":{:.3},\"trimMs\":{:.3},\"totalMs\":{:.3},\"touchedTiles\":{}}}",
+            profile.finish_ms, profile.record_ms, profile.trim_ms, profile.total_ms, profile.touched_tiles
         ));
         Ok(())
     })

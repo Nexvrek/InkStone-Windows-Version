@@ -162,6 +162,7 @@ pub struct DocumentSummary {
 pub struct StrokeEndProfile {
     pub finish_ms: f64,
     pub record_ms: f64,
+    pub trim_ms: f64,
     pub total_ms: f64,
     pub touched_tiles: usize,
 }
@@ -556,7 +557,10 @@ impl<G: GpuBackend> Engine<G> {
             let excess = self.past.len() - MAX_UNDO_STEPS;
             self.past.drain(0..excess);
         }
-        self.trim_undo_memory(false)
+        let trim_start = Instant::now();
+        let trimmed = self.trim_undo_memory(false);
+        self.last_stroke_profile.trim_ms = trim_start.elapsed().as_secs_f64() * 1000.0;
+        trimmed
     }
 
     pub fn restore(&mut self, s: Snapshot<G::Texture>) {
@@ -840,6 +844,7 @@ impl<G: GpuBackend> Engine<G> {
             let cost = s.touched.len() * TILE_BYTES;
             self.record(s.before, &label, cost, true)?;
             profile.record_ms = record_start.elapsed().as_secs_f64() * 1000.0;
+            profile.trim_ms = self.last_stroke_profile.trim_ms;
         }
         profile.total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
         self.last_stroke_profile = profile;

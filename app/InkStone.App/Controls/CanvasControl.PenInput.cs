@@ -250,8 +250,9 @@ public sealed partial class CanvasControl
                     ? (point.Timestamp - (ulong)_lastInputTimestamp) / 1000.0
                     : -1;
                 _lastInputTimestamp = (long)point.Timestamp;
-                DebugLog.Trace("pen.thread", $"evt={kind} id={point.PointerId} ts={point.Timestamp} " +
-                    $"frame={point.FrameId} contact={point.IsInContact} canceled={point.IsCanceled} " +
+                DebugLog.Trace("pen.thread", $"evt={kind} id={point.PointerId} device={point.PointerDeviceType} " +
+                    $"ts={point.Timestamp} frame={point.FrameId} contact={point.IsInContact} canceled={point.IsCanceled} " +
+                    $"pressure={point.Pressure:0.000} tilt={point.XTilt:0.0},{point.YTilt:0.0} twist={point.Twist:0.0} " +
                     $"hist={history.Length} epoch={epoch} tsDelta={tsDelta:0.000}ms");
             }
             if (!_uiQueue.TryEnqueue(() => _canvas.OnIndependentPen(this, epoch, kind, packet)))

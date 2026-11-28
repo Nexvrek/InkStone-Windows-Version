@@ -104,6 +104,7 @@ public sealed partial class CanvasControl : UserControl
     private readonly DispatcherTimer _airbrushTimer;
     private readonly DispatcherTimer _toastTimer;
     private readonly DispatcherTimer _diagnosticHeartbeatTimer;
+    private long _lastDiagnosticTick;
 
     public CanvasControl()
     {
@@ -125,8 +126,18 @@ public sealed partial class CanvasControl : UserControl
 
         // Only runs while detailed logging is enabled; gives the watchdog thread a
         // signal that the UI thread is alive even when the canvas is idle.
-        _diagnosticHeartbeatTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
-        _diagnosticHeartbeatTimer.Tick += (_, _) => DebugLog.IdleHeartbeat();
+        _diagnosticHeartbeatTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+        _diagnosticHeartbeatTimer.Tick += (_, _) =>
+        {
+            long now = DebugLog.NowTicks();
+            if (_lastDiagnosticTick != 0)
+            {
+                double gap = DebugLog.MillisecondsBetween(_lastDiagnosticTick, now);
+                if (gap >= 80) DebugLog.Trace("ui", $"UI 定时器间隔 {gap:0.0} ms（UI 线程被占用）");
+            }
+            _lastDiagnosticTick = now;
+            DebugLog.IdleHeartbeat();
+        };
 
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
