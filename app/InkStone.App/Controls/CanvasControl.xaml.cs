@@ -16,18 +16,17 @@ using InkStone.App.Native;
 namespace InkStone.App.Controls;
 
 /// <summary>
-/// How the canvas receives composition ticks. Only the default mode is meant for
-/// normal use; the other two exist to test whether WinUI input delivery depends on
-/// the compositor producing frames.
+/// How pen contact events reach the canvas. All three end up in the same handlers;
+/// they differ only in which thread and which WinUI layer delivers them.
 /// </summary>
-public enum FrameLoopMode
+public enum PenInputChannel
 {
-    /// <summary>Dirty-only: hook one composition tick per change, then unhook.</summary>
-    OnDemand = 0,
-    /// <summary>Keep the composition tick hooked; still present only when dirty.</summary>
-    KeepHooked = 1,
-    /// <summary>Keep the composition tick hooked and present every tick.</summary>
-    ForcePresent = 2,
+    /// <summary>Independent input source on its own dispatcher thread (default).</summary>
+    DedicatedThread = 0,
+    /// <summary>Independent input source driven by the UI thread's dispatcher.</summary>
+    UiThreadSource = 1,
+    /// <summary>Plain XAML routed pointer events on the UI thread.</summary>
+    Routed = 2,
 }
 
 /// <summary>
@@ -120,14 +119,6 @@ public sealed partial class CanvasControl : UserControl
     private readonly DispatcherTimer _toastTimer;
     private readonly DispatcherTimer _diagnosticHeartbeatTimer;
     private long _lastDiagnosticTick;
-
-    // Diagnostic frame modes: aggregate instead of logging every tick, otherwise a
-    // 60 Hz persistent loop would bury the rest of the log.
-    private FrameLoopMode _frameLoopMode = FrameLoopMode.OnDemand;
-    private long _persistentLogTicks;
-    private int _persistentFrames;
-    private int _persistentPresents;
-    private double _persistentMaxMs;
 
     public CanvasControl()
     {
@@ -281,7 +272,6 @@ public sealed partial class CanvasControl : UserControl
         if (DebugLog.Enabled) DebugLog.Trace("gpu", $"尝试恢复画布面板 loaded={IsLoaded}");
         if (!IsLoaded) return true;
         EnsurePanelAttached();
-        ApplyFrameLoopMode();
         if (DebugLog.Enabled) DebugLog.Trace("gpu", $"画布面板恢复结果 attached={_isPanelAttached}");
         return _isPanelAttached;
     }
@@ -323,7 +313,6 @@ public sealed partial class CanvasControl : UserControl
         DebugLog.Changed += OnDebugLogChanged;
         UpdateDiagnosticHeartbeatTimer();
         EnsurePanelAttached();
-        ApplyFrameLoopMode();
         FitToWindow();
         UpdateAntsTimer();
         var root = XamlRoot;
@@ -412,50 +401,6 @@ public sealed partial class CanvasControl : UserControl
         }
     }
 
-    /// <summary>Current composition-tick mode; only the default is used in normal runs.</summary>
-    public FrameLoopMode CurrentFrameLoopMode => _frameLoopMode;
-
-    /// <summary>
-    /// Switches the composition-tick mode from the diagnostics dialog. Unlike the
-    /// default mode, the persistent modes keep <c>CompositionTarget.Rendering</c>
-    /// attached so the compositor keeps producing frames even while the canvas is
-    /// otherwise idle.
-    /// </summary>
-    public void SetFrameLoopMode(FrameLoopMode mode)
-    {
-        if (_frameLoopMode == mode) return;
-        _frameLoopMode = mode;
-        _persistentLogTicks = 0;
-        _persistentFrames = 0;
-        _persistentPresents = 0;
-        _persistentMaxMs = 0;
-        DebugLog.Marker($"帧循环模式 → {FrameLoopModeName(mode)}");
-        ApplyFrameLoopMode();
-    }
-
-    private static string FrameLoopModeName(FrameLoopMode mode) => mode switch
-    {
-        FrameLoopMode.KeepHooked => "保持帧回调（仍只在脏时呈现）",
-        FrameLoopMode.ForcePresent => "保持帧回调并强制出帧",
-        _ => "按需渲染（默认）",
-    };
-
-    /// <summary>Hooks or unhooks the composition tick so it matches the selected mode.</summary>
-    private void ApplyFrameLoopMode()
-    {
-        DebugLog.SampleRapidFrameTraces = _frameLoopMode != FrameLoopMode.OnDemand;
-        if (_frameLoopMode == FrameLoopMode.OnDemand)
-        {
-            StopFrameCallbacks();
-            return;
-        }
-        if (_isRenderingHooked || !IsLoaded || !_isPanelAttached ||
-            _viewModel is not { IsGalleryVisible: false }) return;
-        CompositionTarget.Rendering += OnCompositionTargetRendering;
-        _isRenderingHooked = true;
-        DebugLog.Trace("frame", $"挂接 CompositionTarget.Rendering（{FrameLoopModeName(_frameLoopMode)}）");
-    }
-
     private void RequestFrame()
     {
         if (_isRenderingHooked || !IsLoaded || !_isPanelAttached ||
@@ -490,7 +435,6 @@ public sealed partial class CanvasControl : UserControl
     {
         DebugLog.Heartbeat("frame");
         long startTicks = DebugLog.Enabled ? DebugLog.NowTicks() : 0;
-        bool persistent = _frameLoopMode != FrameLoopMode.OnDemand;
         bool viewportSubmitted = false;
         bool dirtyBefore = false;
         bool presented = false;
@@ -506,65 +450,32 @@ public sealed partial class CanvasControl : UserControl
 
             var session = viewModel.Session;
             dirtyBefore = session.IsPresentDirty();
-            if (persistent && !dirtyBefore && _frameLoopMode == FrameLoopMode.ForcePresent)
-            {
-                // Force a present even when nothing changed, to mirror a canvas that
-                // renders every composition tick.
-                session.MarkPresentDirty();
-                dirtyBefore = true;
-            }
             if (dirtyBefore && session.RenderIfDirty(out presented) == InkStatus.Ok)
             {
                 if (presented && !_penStartRequested) StartIndependentPenInput();
                 if (session.IsPresentDirty()) // DXGI is busy; retry on the next composition tick.
                 {
                     LogFrame(startTicks, viewportSubmitted, dirtyBefore, presented, retrying: true);
-                    if (!persistent) StopFrameCallbacks();
                     return;
                 }
             }
             if (_viewportUpdatePending)
             {
                 LogFrame(startTicks, viewportSubmitted, dirtyBefore, presented, retrying: false);
-                if (!persistent) StopFrameCallbacks();
                 return;
             }
         }
         LogFrame(startTicks, viewportSubmitted, dirtyBefore, presented, retrying: false);
-        if (!persistent) StopFrameCallbacks();
+        StopFrameCallbacks();
     }
 
     private void LogFrame(long startTicks, bool viewportSubmitted, bool dirtyBefore, bool presented, bool retrying)
     {
         if (!DebugLog.Enabled || startTicks == 0) return;
-        double frameMs = DebugLog.MillisecondsSince(startTicks);
-        if (_frameLoopMode != FrameLoopMode.OnDemand)
-        {
-            // Persistent modes tick at the display rate, so emit a one-second
-            // summary instead of one line per tick.
-            _persistentFrames++;
-            if (presented) _persistentPresents++;
-            if (frameMs > _persistentMaxMs) _persistentMaxMs = frameMs;
-            long now = DebugLog.NowTicks();
-            if (_persistentLogTicks == 0)
-            {
-                _persistentLogTicks = now;
-                return;
-            }
-            double seconds = DebugLog.MillisecondsBetween(_persistentLogTicks, now) / 1000.0;
-            if (seconds < 1.0) return;
-            DebugLog.Trace("frame", $"[{FrameLoopModeName(_frameLoopMode)}] {_persistentFrames} 帧/{seconds:0.0}s " +
-                $"呈现={_persistentPresents} 最大耗时={_persistentMaxMs:0.000}ms");
-            _persistentFrames = 0;
-            _persistentPresents = 0;
-            _persistentMaxMs = 0;
-            _persistentLogTicks = now;
-            return;
-        }
         double sinceLast = _lastFrameTicks == 0 ? 0 : DebugLog.MillisecondsSince(_lastFrameTicks);
         _lastFrameTicks = startTicks;
         _frameCount++;
-        DebugLog.Trace("frame", $"#{_frameCount} 距上帧={sinceLast:0.000}ms 本帧耗时={frameMs:0.000}ms " +
+        DebugLog.Trace("frame", $"#{_frameCount} 距上帧={sinceLast:0.000}ms 本帧耗时={DebugLog.MillisecondsSince(startTicks):0.000}ms " +
             $"dirty={dirtyBefore} viewport={viewportSubmitted} presented={presented} retry={retrying}");
     }
 
@@ -893,8 +804,12 @@ public sealed partial class CanvasControl : UserControl
         RefreshCursorOverlay();
     }
 
-    private void OnSurfacePointerPressed(object sender, PointerRoutedEventArgs e) =>
-        HandlePointerPressed(new CanvasPointerEvent(SurfacePanel, e));
+    private void OnSurfacePointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        var routed = new CanvasPointerEvent(SurfacePanel, e);
+        ProbeRoutedPointer(PenEvent.Pressed, routed.Current);
+        HandlePointerPressed(routed);
+    }
 
     private void HandlePointerPressed(CanvasPointerEvent e)
     {
@@ -1111,8 +1026,12 @@ public sealed partial class CanvasControl : UserControl
         e.MarkHandled();
     }
 
-    private void OnSurfacePointerMoved(object sender, PointerRoutedEventArgs e) =>
-        HandlePointerMoved(new CanvasPointerEvent(SurfacePanel, e));
+    private void OnSurfacePointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        var routed = new CanvasPointerEvent(SurfacePanel, e);
+        ProbeRoutedPointer(PenEvent.Moved, routed.Current);
+        HandlePointerMoved(routed);
+    }
 
     private void HandlePointerMoved(CanvasPointerEvent e)
     {
@@ -1207,8 +1126,12 @@ public sealed partial class CanvasControl : UserControl
         e.MarkHandled();
     }
 
-    private void OnSurfacePointerReleased(object sender, PointerRoutedEventArgs e) =>
-        HandlePointerReleased(new CanvasPointerEvent(SurfacePanel, e));
+    private void OnSurfacePointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        var routed = new CanvasPointerEvent(SurfacePanel, e);
+        ProbeRoutedPointer(PenEvent.Released, routed.Current);
+        HandlePointerReleased(routed);
+    }
 
     private void HandlePointerReleased(CanvasPointerEvent e)
     {

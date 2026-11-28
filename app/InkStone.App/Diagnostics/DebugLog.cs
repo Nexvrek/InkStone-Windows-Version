@@ -58,13 +58,6 @@ public static class DebugLog
     /// <summary>True while detailed logging is being collected.</summary>
     public static bool Enabled => _enabled;
 
-    /// <summary>
-    /// Set while a diagnostic frame mode drives the canvas every composition tick.
-    /// Per-frame render traces then emit a sampled summary instead of one pair per
-    /// frame, so a persistent loop cannot bury the rest of the log.
-    /// </summary>
-    public static bool SampleRapidFrameTraces { get; set; }
-
     /// <summary>Raised after logging is switched on or off, on the switching thread.</summary>
     public static event Action? Changed;
 

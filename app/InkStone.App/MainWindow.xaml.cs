@@ -869,25 +869,25 @@ public sealed partial class MainWindow : Window
             RefreshStatus();
         };
 
-        var frameMode = new ComboBox
+        var penChannel = new ComboBox
         {
-            Header = "帧循环（排查落笔延迟）",
+            Header = "笔输入通道（排查落笔延迟）",
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            SelectedIndex = (int)Studio.CanvasControl.CurrentFrameLoopMode,
+            SelectedIndex = (int)Studio.CanvasControl.CurrentPenInputChannel,
         };
-        frameMode.Items.Add("按需渲染（默认）");
-        frameMode.Items.Add("保持帧回调（仍只在脏时呈现）");
-        frameMode.Items.Add("保持帧回调并强制出帧");
-        frameMode.SelectionChanged += (_, _) =>
+        penChannel.Items.Add("专用线程输入源（默认）");
+        penChannel.Items.Add("界面线程输入源");
+        penChannel.Items.Add("路由输入（XAML）");
+        penChannel.SelectionChanged += (_, _) =>
         {
-            if (frameMode.SelectedIndex < 0) return;
-            Studio.CanvasControl.SetFrameLoopMode((FrameLoopMode)frameMode.SelectedIndex);
+            if (penChannel.SelectedIndex < 0) return;
+            Studio.CanvasControl.SetPenInputChannel((PenInputChannel)penChannel.SelectedIndex);
         };
 
-        var frameHint = new TextBlock
+        var penHint = new TextBlock
         {
-            Text = "默认只在画布变化时请求一帧。后两档让合成器持续出帧，用来对比" +
-                "「落笔后要等一下才出现」是否因此消失。排查结束后请切回按需渲染。",
+            Text = "三条通道最终都走同一套落笔代码，差别只在事件由哪个线程、哪一层投递。" +
+                "如果换一条通道后落笔不再延迟，问题就在投递层而不是绘制逻辑。",
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.8,
         };
@@ -934,8 +934,8 @@ public sealed partial class MainWindow : Window
             TextWrapping = TextWrapping.Wrap,
         });
         details.Children.Add(toggle);
-        details.Children.Add(frameMode);
-        details.Children.Add(frameHint);
+        details.Children.Add(penChannel);
+        details.Children.Add(penHint);
         details.Children.Add(statusText);
         details.Children.Add(actions);
         RefreshStatus();

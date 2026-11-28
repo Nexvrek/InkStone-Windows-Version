@@ -89,6 +89,9 @@ public sealed partial class CanvasControl
     private Task _penShutdown = Task.CompletedTask;
     private int _penLifetime;
     private int _penEpoch;
+    private PenInputChannel _penChannel = PenInputChannel.DedicatedThread;
+    private long _lastRoutedProbeTicks;
+    private ulong _lastRoutedTimestamp;
 
     private void InvalidatePenEvents() => Interlocked.Increment(ref _penEpoch);
 
@@ -99,8 +102,6 @@ public sealed partial class CanvasControl
             InvalidatePenEvents();
             ClearPointerHover();
             if (_gesture != GestureState.Idle) CancelActiveGesture();
-            if (_viewModel?.IsGalleryVisible == true) StopFrameCallbacks();
-            else ApplyFrameLoopMode();
         }
     }
 
@@ -113,15 +114,65 @@ public sealed partial class CanvasControl
             // A quick unload/reload must finish disassociating the old source first.
             await _penShutdown;
             if (lifetime != _penLifetime) return;
-            _penInput = new IndependentPenInput(this, SurfacePanel, DispatcherQueue);
+            if (_penChannel == PenInputChannel.Routed)
+            {
+                DebugLog.Trace("pen.thread", "使用路由输入（未创建独立输入源）");
+                return;
+            }
+            _penInput = new IndependentPenInput(this, SurfacePanel, DispatcherQueue,
+                dedicatedThread: _penChannel == PenInputChannel.DedicatedThread);
             _penInput.SetCursorSuppressed(_isPenCursorSuppressed);
-            DebugLog.Trace("pen.thread", "已创建独立笔输入源（InputPointerSource）");
+            DebugLog.Trace("pen.thread", $"已创建独立笔输入源（{PenChannelName(_penChannel)}）");
         }
         catch (Exception ex)
         {
             DebugLog.Trace("pen.thread", $"独立笔输入源创建失败，回退到路由输入：{ex.GetType().Name}: {ex.Message}");
             Debug.WriteLine($"[InkStone] Independent pen input unavailable: {ex}");
         }
+    }
+
+    /// <summary>Current pen input channel; only the default is used in normal runs.</summary>
+    public PenInputChannel CurrentPenInputChannel => _penChannel;
+
+    /// <summary>
+    /// Switches how pen events reach the canvas from the diagnostics dialog. Each
+    /// channel ends in the same handlers, so a difference in press latency points at
+    /// the delivery layer rather than the drawing code.
+    /// </summary>
+    public void SetPenInputChannel(PenInputChannel channel)
+    {
+        if (_penChannel == channel) return;
+        _penChannel = channel;
+        DebugLog.Marker($"笔输入通道 → {PenChannelName(channel)}");
+        StopIndependentPenInput();
+        if (channel != PenInputChannel.Routed) StartIndependentPenInput();
+    }
+
+    private static string PenChannelName(PenInputChannel channel) => channel switch
+    {
+        PenInputChannel.UiThreadSource => "界面线程输入源",
+        PenInputChannel.Routed => "路由输入",
+        _ => "专用线程输入源",
+    };
+
+    /// <summary>
+    /// Measures routed pen delivery the same way <c>Forward</c> measures the
+    /// independent source: wall time between handler entries minus the hardware
+    /// timestamp delta, so a late press is visible on either channel.
+    /// </summary>
+    private void ProbeRoutedPointer(PenEvent kind, CanvasPoint point)
+    {
+        if (!DebugLog.Enabled) return;
+        long now = DebugLog.NowTicks();
+        double wall = _lastRoutedProbeTicks == 0 ? -1 : DebugLog.MillisecondsBetween(_lastRoutedProbeTicks, now);
+        double tsDelta = _lastRoutedTimestamp > 0 && point.Timestamp >= _lastRoutedTimestamp
+            ? (point.Timestamp - _lastRoutedTimestamp) / 1000.0
+            : -1;
+        _lastRoutedProbeTicks = now;
+        _lastRoutedTimestamp = point.Timestamp;
+        if (point.PointerDeviceType != PointerDeviceType.Pen) return;
+        DebugLog.Trace("pen.routed", $"evt={kind} wall={wall:0.000}ms tsDelta={tsDelta:0.000}ms " +
+            $"contact={point.IsInContact} pressure={point.Pressure:0.000}");
     }
 
     private void StopIndependentPenInput()
@@ -177,7 +228,8 @@ public sealed partial class CanvasControl
         private readonly CanvasControl _canvas;
         private readonly SwapChainPanel _panel;
         private readonly DispatcherQueue _uiQueue;
-        private readonly DispatcherQueueController _thread;
+        // Null when the source runs on the UI thread's dispatcher.
+        private readonly DispatcherQueueController? _thread;
         // Only the dedicated dispatcher accesses these WinRT objects.
         private InputPointerSource? _source;
         private InputCursor? _defaultCursor;
@@ -185,14 +237,17 @@ public sealed partial class CanvasControl
         private long _lastInputTimestamp;
         private long _lastForwardTicks;
 
-        public IndependentPenInput(CanvasControl canvas, SwapChainPanel panel, DispatcherQueue uiQueue)
+        public IndependentPenInput(CanvasControl canvas, SwapChainPanel panel, DispatcherQueue uiQueue,
+            bool dedicatedThread)
         {
             _canvas = canvas;
             _panel = panel;
             _uiQueue = uiQueue;
-            _thread = DispatcherQueueController.CreateOnDedicatedThread();
-            _thread.DispatcherQueue.TryEnqueue(Connect);
+            _thread = dedicatedThread ? DispatcherQueueController.CreateOnDedicatedThread() : null;
+            Queue().TryEnqueue(Connect);
         }
+
+        private DispatcherQueue Queue() => _thread?.DispatcherQueue ?? _uiQueue;
 
         private void Connect()
         {
@@ -278,14 +333,20 @@ public sealed partial class CanvasControl
                     $"histRead={DebugLog.MillisecondsBetween(propsTicks, historyTicks):0.000}ms " +
                     $"packetRead={DebugLog.MillisecondsBetween(historyTicks, packetTicks):0.000}ms");
             }
-            if (!_uiQueue.TryEnqueue(() => _canvas.OnIndependentPen(this, epoch, kind, packet)))
+            if (_thread == null)
+            {
+                // The source already lives on the UI thread, so a queue hop would
+                // only add latency to the exact path under investigation.
+                _canvas.OnIndependentPen(this, epoch, kind, packet);
+            }
+            else if (!_uiQueue.TryEnqueue(() => _canvas.OnIndependentPen(this, epoch, kind, packet)))
             {
                 DebugLog.Trace("pen.thread", $"UI 队列已关闭，丢弃 evt={kind}");
             }
             e.Handled = true;
         }
 
-        public void SetCursorSuppressed(bool suppressed) => _thread.DispatcherQueue.TryEnqueue(() =>
+        public void SetCursorSuppressed(bool suppressed) => Queue().TryEnqueue(() =>
         {
             if (_source != null)
                 _source.Cursor = suppressed ? (_transparentCursor ??= TransparentCursor.TryCreate()) : _defaultCursor;
@@ -293,7 +354,7 @@ public sealed partial class CanvasControl
 
         public Task StopAsync()
         {
-            _thread.DispatcherQueue.TryEnqueue(() =>
+            Queue().TryEnqueue(() =>
             {
                 if (_source == null) return;
                 try
@@ -323,7 +384,8 @@ public sealed partial class CanvasControl
                     }
                 }
             });
-            return _thread.ShutdownQueueAsync().AsTask();
+            // A UI-thread source shares the UI dispatcher, which must keep running.
+            return _thread?.ShutdownQueueAsync().AsTask() ?? Task.CompletedTask;
         }
     }
 }
