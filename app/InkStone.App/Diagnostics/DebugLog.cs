@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -343,7 +344,7 @@ public static class DebugLog
         sb.AppendLine("===== InkStone 调试日志 =====");
         sb.AppendLine($"开启原因: {reason}");
         sb.AppendLine($"开始时间: {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff zzz}");
-        sb.AppendLine($"应用版本: {typeof(DebugLog).Assembly.GetName().Version}");
+        sb.AppendLine($"应用版本: {typeof(DebugLog).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? typeof(DebugLog).Assembly.GetName().Version?.ToString()}");
         sb.AppendLine($"进程: {Environment.ProcessId}  位数: {(Environment.Is64BitProcess ? 64 : 32)}");
         sb.AppendLine($"操作系统: {Environment.OSVersion.VersionString}  ({Environment.OSVersion.Version})");
         sb.AppendLine($"运行时: {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}");

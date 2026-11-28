@@ -15,10 +15,18 @@ $version = Select-Xml -LiteralPath $project -XPath '/Project/PropertyGroup/Versi
 if ($version -notmatch '^\d+\.\d+\.\d+$') {
     throw "Expected a three-part app version in $project."
 }
+# An optional prerelease tag such as 1.1.1-rc.20261128.1 only affects the file
+# name; Windows version resources must stay numeric.
+$informational = Select-Xml -LiteralPath $project -XPath '/Project/PropertyGroup/InformationalVersion' |
+    ForEach-Object { $_.Node.InnerText }
+$buildSuffix = ''
+if ($informational -and $informational -ne $version) {
+    $buildSuffix = '-' + ($informational -replace ('^' + [regex]::Escape($version) + '-?'), '')
+}
 
 $dist = Join-Path $repo 'dist'
 $publish = Join-Path $dist ("publish-" + [guid]::NewGuid())
-$setupName = "InkStone-$version-Windows-x64-Setup.exe"
+$setupName = "InkStone-$version$buildSuffix-Windows-x64-Setup.exe"
 $setupPath = Join-Path $dist $setupName
 New-Item -ItemType Directory -Path $publish -Force | Out-Null
 
@@ -49,7 +57,7 @@ try {
         }
     }
 
-    & $compiler "/DAppVersion=$version" "/DPublishDir=$publish" "/DOutputDir=$dist" $installer
+    & $compiler "/DAppVersion=$version" "/DBuildSuffix=$buildSuffix" "/DPublishDir=$publish" "/DOutputDir=$dist" $installer
     if ($LASTEXITCODE -ne 0) {
         throw "Inno Setup exited with code $LASTEXITCODE."
     }

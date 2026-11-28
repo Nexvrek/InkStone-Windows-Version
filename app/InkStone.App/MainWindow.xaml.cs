@@ -929,7 +929,8 @@ public sealed partial class MainWindow : Window
     {
         var assembly = typeof(MainWindow).Assembly;
         string product = assembly.GetCustomAttribute<AssemblyProductAttribute>()!.Product;
-        string version = assembly.GetName().Version!.ToString(3);
+        string version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? assembly.GetName().Version!.ToString(3);
         string copyright = assembly.GetCustomAttribute<AssemblyCopyrightAttribute>()!.Copyright;
         var noticesLink = new HyperlinkButton { Content = "查看第三方许可与署名", Padding = new Thickness(0) };
         noticesLink.Click += async (_, _) =>
