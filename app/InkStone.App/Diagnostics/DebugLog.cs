@@ -45,6 +45,7 @@ public static class DebugLog
 
     private static Thread? _writerThread;
     private static Thread? _watchdogThread;
+    private static GcEventListener? _gcListener;
     private static StreamWriter? _stream;
     private static string? _filePath;
     private static long _bytesWritten;
@@ -129,6 +130,15 @@ public static class DebugLog
             _bytesWritten = 0;
             _linesWritten = 0;
             Interlocked.Exchange(ref _droppedLines, 0);
+            try
+            {
+                _gcListener = new GcEventListener();
+            }
+            catch (Exception ex)
+            {
+                // The listener is diagnostic only; keep logging without it.
+                EnqueueRaw(Line("gc", $"GC 事件监听器创建失败: {ex.GetType().Name}: {ex.Message}"));
+            }
 
             _writerThread = new Thread(WriterLoop)
             {
@@ -170,6 +180,8 @@ public static class DebugLog
         writer?.Join(TimeSpan.FromSeconds(3));
         _watchdogThread?.Join(TimeSpan.FromSeconds(1));
         _watchdogThread = null;
+        _gcListener?.Dispose();
+        _gcListener = null;
         CloseStream();
         WritePreference(false);
         Interlocked.Exchange(ref _uiHeartbeatTicks, 0);
@@ -258,9 +270,24 @@ public static class DebugLog
                     $"GC g0={GC.CollectionCount(0)} g1={GC.CollectionCount(1)} g2={GC.CollectionCount(2)} " +
                     $"pause={GC.GetTotalPauseDuration().TotalMilliseconds:0.0}ms lastPause={lastPauseMs:0.0}ms " +
                     $"heap={GC.GetTotalMemory(false) / 1048576.0:0.0}MB live={memory.HeapSizeBytes / 1048576.0:0.0}MB " +
+                    $"committed={memory.TotalCommittedBytes / 1048576.0:0.0}MB " +
+                    $"avail={memory.TotalAvailableMemoryBytes / 1048576.0:0}MB " +
+                    $"frag={memory.FragmentedBytes / 1048576.0:0.0}MB " +
+                    $"pinned={memory.PinnedObjectsCount} finalizers={memory.FinalizationPendingCount} " +
                     $"alloc={allocRate:0.0}MB/s gen={memory.Generation} " +
+                    $"ws={process.WorkingSet64 / 1048576.0:0}MB " +
                     $"threadpool={ThreadPool.ThreadCount} pending={ThreadPool.PendingWorkItemCount} " +
                     $"cpu={process.TotalProcessorTime.TotalSeconds:0.0}s"));
+
+                if (_gcListener is { } listener)
+                {
+                    string allocations = listener.SnapshotAllocations();
+                    if (allocations.Length > 0) EnqueueRaw(Line("alloc", allocations));
+                    string starts = listener.SnapshotStarts();
+                    if (starts.Length > 0) EnqueueRaw(Line("gc", starts));
+                    string heapStats = listener.SnapshotHeapStats();
+                    if (heapStats.Length > 0) EnqueueRaw(Line("heapstats", heapStats));
+                }
             }
         }
     }
@@ -278,7 +305,11 @@ public static class DebugLog
         _enabled = false;
         Signal.Set();
         _writerThread?.Join(TimeSpan.FromSeconds(1));
+        _watchdogThread?.Join(TimeSpan.FromSeconds(1));
         _writerThread = null;
+        _watchdogThread = null;
+        _gcListener?.Dispose();
+        _gcListener = null;
     }
 
     // ── Tracing ──────────────────────────────────────────────────────────────
@@ -366,6 +397,17 @@ public static class DebugLog
         sb.AppendLine($"CPU 逻辑核心: {Environment.ProcessorCount}");
         sb.AppendLine($"GC 模式: server={System.Runtime.GCSettings.IsServerGC} " +
             $"latency={System.Runtime.GCSettings.LatencyMode}");
+        try
+        {
+            foreach (var pair in GC.GetConfigurationVariables())
+            {
+                sb.AppendLine($"GC 配置: {pair.Key}={pair.Value}");
+            }
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine($"GC 配置读取失败: {ex.GetType().Name}");
+        }
         sb.AppendLine($"机器名: {Environment.MachineName}  用户: {Environment.UserName}");
         sb.AppendLine($"区域: {CultureInfo.CurrentCulture.Name}  时区: {TimeZoneInfo.Local.Id}");
         sb.AppendLine($"日志目录: {LogDirectory}");
