@@ -25,6 +25,7 @@ public sealed unsafe partial class InkStoneSession : IDisposable
     private bool _insideGalleryIndex;
     private bool _nativeAvailable;
     private bool _disposed;
+    private int _sampledRenderFrames;
 
     public bool IsNativeLoaded => _engine != 0;
     public string? LoadError { get; private set; }
@@ -143,8 +144,11 @@ public sealed unsafe partial class InkStoneSession : IDisposable
     public InkStatus RenderIfDirty(out bool presented)
     {
         bool trace = DebugLog.Enabled;
+        // Persistent frame modes call this every composition tick; keep one line per
+        // thirty frames plus every slow frame instead of flooding the log.
+        bool sampled = trace && DebugLog.SampleRapidFrameTraces;
         long waitTicks = trace ? DebugLog.NowTicks() : 0;
-        if (trace) DebugLog.Trace("engine", ">> render_if_dirty");
+        if (trace && !sampled) DebugLog.Trace("engine", ">> render_if_dirty");
         lock (_sync)
         {
             presented = false;
@@ -154,8 +158,20 @@ public sealed unsafe partial class InkStoneSession : IDisposable
             presented = result != 0;
             if (trace)
             {
-                DebugLog.Trace("engine", $"<< render_if_dirty 等锁={DebugLog.MillisecondsBetween(waitTicks, callTicks):0.000}ms " +
-                    $"native={DebugLog.MillisecondsSince(callTicks):0.000}ms presented={presented} status={status}");
+                if (sampled)
+                {
+                    double nativeMs = DebugLog.MillisecondsSince(callTicks);
+                    if (nativeMs >= 5.0 || ++_sampledRenderFrames % 30 == 0)
+                    {
+                        DebugLog.Trace("engine", $"render_if_dirty（采样）等锁={DebugLog.MillisecondsBetween(waitTicks, callTicks):0.000}ms " +
+                            $"native={nativeMs:0.000}ms presented={presented} status={status}");
+                    }
+                }
+                else
+                {
+                    DebugLog.Trace("engine", $"<< render_if_dirty 等锁={DebugLog.MillisecondsBetween(waitTicks, callTicks):0.000}ms " +
+                        $"native={DebugLog.MillisecondsSince(callTicks):0.000}ms presented={presented} status={status}");
+                }
             }
             return status;
         }

@@ -99,6 +99,8 @@ public sealed partial class CanvasControl
             InvalidatePenEvents();
             ClearPointerHover();
             if (_gesture != GestureState.Idle) CancelActiveGesture();
+            if (_viewModel?.IsGalleryVisible == true) StopFrameCallbacks();
+            else ApplyFrameLoopMode();
         }
     }
 
@@ -181,6 +183,7 @@ public sealed partial class CanvasControl
         private InputCursor? _defaultCursor;
         private InputCursor? _transparentCursor;
         private long _lastInputTimestamp;
+        private long _lastForwardTicks;
 
         public IndependentPenInput(CanvasControl canvas, SwapChainPanel panel, DispatcherQueue uiQueue)
         {
@@ -231,8 +234,22 @@ public sealed partial class CanvasControl
         private void Forward(PenEvent kind, PointerEventArgs e)
         {
             int epoch = Volatile.Read(ref _canvas._penEpoch);
-            if (e.CurrentPoint is not { } current) return;
+            // Split the handler into segments so a late press can be attributed to
+            // delivery, property reads or intermediate-point collection.
+            long enterTicks = DebugLog.Enabled ? DebugLog.NowTicks() : 0;
+            double wallDelta = enterTicks != 0 && _lastForwardTicks != 0
+                ? DebugLog.MillisecondsBetween(_lastForwardTicks, enterTicks)
+                : -1;
+            _lastForwardTicks = enterTicks;
+            if (e.CurrentPoint is not { } current)
+            {
+                if (DebugLog.Enabled)
+                    DebugLog.Trace("pen.thread", $"evt={kind} 无当前点 wall={wallDelta:0.000}ms");
+                return;
+            }
+            long pointTicks = DebugLog.Enabled ? DebugLog.NowTicks() : 0;
             var point = CanvasPoint.Read(current);
+            long propsTicks = DebugLog.Enabled ? DebugLog.NowTicks() : 0;
             if (point.IsCanceled) kind = PenEvent.Canceled;
             // Snapshot coalesced history while the input message is current.
             bool sample = kind is PenEvent.Pressed or PenEvent.Released ||
@@ -240,7 +257,9 @@ public sealed partial class CanvasControl
             CanvasPoint[] history = sample
                 ? e.GetIntermediatePoints().Select(CanvasPoint.Read).ToArray()
                 : [];
+            long historyTicks = DebugLog.Enabled ? DebugLog.NowTicks() : 0;
             var packet = new CanvasPointerEvent(point, e.KeyModifiers, history);
+            long packetTicks = DebugLog.Enabled ? DebugLog.NowTicks() : 0;
             if (DebugLog.Enabled)
             {
                 // PointerPoint.Timestamp uses its own clock, not Environment.TickCount,
@@ -253,7 +272,11 @@ public sealed partial class CanvasControl
                 DebugLog.Trace("pen.thread", $"evt={kind} id={point.PointerId} device={point.PointerDeviceType} " +
                     $"ts={point.Timestamp} frame={point.FrameId} contact={point.IsInContact} canceled={point.IsCanceled} " +
                     $"pressure={point.Pressure:0.000} tilt={point.XTilt:0.0},{point.YTilt:0.0} twist={point.Twist:0.0} " +
-                    $"hist={history.Length} epoch={epoch} tsDelta={tsDelta:0.000}ms");
+                    $"hist={history.Length} epoch={epoch} tsDelta={tsDelta:0.000}ms " +
+                    $"wall={wallDelta:0.000}ms pointRead={DebugLog.MillisecondsBetween(enterTicks, pointTicks):0.000}ms " +
+                    $"propsRead={DebugLog.MillisecondsBetween(pointTicks, propsTicks):0.000}ms " +
+                    $"histRead={DebugLog.MillisecondsBetween(propsTicks, historyTicks):0.000}ms " +
+                    $"packetRead={DebugLog.MillisecondsBetween(historyTicks, packetTicks):0.000}ms");
             }
             if (!_uiQueue.TryEnqueue(() => _canvas.OnIndependentPen(this, epoch, kind, packet)))
             {

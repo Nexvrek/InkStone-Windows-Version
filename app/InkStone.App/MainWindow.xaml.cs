@@ -15,6 +15,7 @@ using Windows.Storage.Pickers;
 using Windows.System;
 using Windows.UI.Core;
 using WinRT.Interop;
+using InkStone.App.Controls;
 using InkStone.App.Diagnostics;
 using InkStone.App.Models;
 using InkStone.App.Native;
@@ -868,6 +869,29 @@ public sealed partial class MainWindow : Window
             RefreshStatus();
         };
 
+        var frameMode = new ComboBox
+        {
+            Header = "帧循环（排查落笔延迟）",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            SelectedIndex = (int)Studio.CanvasControl.CurrentFrameLoopMode,
+        };
+        frameMode.Items.Add("按需渲染（默认）");
+        frameMode.Items.Add("保持帧回调（仍只在脏时呈现）");
+        frameMode.Items.Add("保持帧回调并强制出帧");
+        frameMode.SelectionChanged += (_, _) =>
+        {
+            if (frameMode.SelectedIndex < 0) return;
+            Studio.CanvasControl.SetFrameLoopMode((FrameLoopMode)frameMode.SelectedIndex);
+        };
+
+        var frameHint = new TextBlock
+        {
+            Text = "默认只在画布变化时请求一帧。后两档让合成器持续出帧，用来对比" +
+                "「落笔后要等一下才出现」是否因此消失。排查结束后请切回按需渲染。",
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.8,
+        };
+
         var openFolder = new Button { Content = "打开日志文件夹" };
         openFolder.Click += async (_, _) =>
         {
@@ -910,6 +934,8 @@ public sealed partial class MainWindow : Window
             TextWrapping = TextWrapping.Wrap,
         });
         details.Children.Add(toggle);
+        details.Children.Add(frameMode);
+        details.Children.Add(frameHint);
         details.Children.Add(statusText);
         details.Children.Add(actions);
         RefreshStatus();
