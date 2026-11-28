@@ -9,7 +9,7 @@ namespace InkStone.App.Native;
 public static unsafe partial class InkStoneNative
 {
     public const string DllName = "inkstone_core.dll";
-    public const uint ExpectedAbiVersion = 3;
+    public const uint ExpectedAbiVersion = 4;
 
     // 1. ABI Version, Errors & Memory Deallocation
     [LibraryImport(DllName)]
@@ -84,6 +84,9 @@ public static unsafe partial class InkStoneNative
 
     [LibraryImport(DllName)]
     public static partial InkStatus inkstone_engine_take_notification(nint engine, out nint outMessage);
+
+    [LibraryImport(DllName)]
+    public static partial InkStatus inkstone_engine_take_stroke_profile(nint engine, out nint outJson);
 
     // 3. D3D12 SwapChainPanel Presentation (G-Sync / VRR Safe)
     [LibraryImport(DllName)]

@@ -154,7 +154,7 @@ public sealed unsafe partial class InkStoneSession : IDisposable
             presented = result != 0;
             if (trace)
             {
-                DebugLog.Trace("engine", $"<< render_if_dirty 等锁={DebugLog.MillisecondsSince(waitTicks):0.000}ms " +
+                DebugLog.Trace("engine", $"<< render_if_dirty 等锁={DebugLog.MillisecondsBetween(waitTicks, callTicks):0.000}ms " +
                     $"native={DebugLog.MillisecondsSince(callTicks):0.000}ms presented={presented} status={status}");
             }
             return status;
@@ -387,7 +387,7 @@ public sealed unsafe partial class InkStoneSession : IDisposable
             DrainNotificationsLocked();
             if (trace)
             {
-                DebugLog.Trace("engine", $"<< stroke_begin tool={tool} 等锁={DebugLog.MillisecondsSince(waitTicks):0.000}ms " +
+                DebugLog.Trace("engine", $"<< stroke_begin tool={tool} 等锁={DebugLog.MillisecondsBetween(waitTicks, callTicks):0.000}ms " +
                     $"native={DebugLog.MillisecondsSince(callTicks):0.000}ms status={st}");
             }
             return st;
@@ -414,7 +414,7 @@ public sealed unsafe partial class InkStoneSession : IDisposable
                 if (trace)
                 {
                     DebugLog.Trace("engine", $"<< push_samples n={samples.Length} " +
-                        $"等锁={DebugLog.MillisecondsSince(waitTicks):0.000}ms " +
+                        $"等锁={DebugLog.MillisecondsBetween(waitTicks, callTicks):0.000}ms " +
                         $"native={DebugLog.MillisecondsSince(callTicks):0.000}ms status={status}");
                 }
                 return status;
@@ -444,8 +444,13 @@ public sealed unsafe partial class InkStoneSession : IDisposable
             DrainNotificationsLocked();
             if (trace)
             {
-                DebugLog.Trace("engine", $"<< stroke_end 等锁={DebugLog.MillisecondsSince(waitTicks):0.000}ms " +
+                DebugLog.Trace("engine", $"<< stroke_end 等锁={DebugLog.MillisecondsBetween(waitTicks, callTicks):0.000}ms " +
                     $"native+notify={DebugLog.MillisecondsSince(callTicks):0.000}ms");
+                if (InkStoneNative.inkstone_engine_take_stroke_profile(_engine, out nint profilePtr) == InkStatus.Ok)
+                {
+                    string? profile = InkStoneNative.ConsumeOwnedString(profilePtr);
+                    if (profile != null) DebugLog.Trace("engine", $"stroke_end 明细 {profile}");
+                }
             }
         }
     }

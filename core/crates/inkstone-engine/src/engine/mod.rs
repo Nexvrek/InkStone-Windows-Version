@@ -156,6 +156,16 @@ pub struct DocumentSummary {
     pub can_redo: bool,
 }
 
+/// Timing captured by the most recent `end_stroke`, surfaced to the shell for
+/// diagnostics. Not used by rendering; a stale value is harmless.
+#[derive(Default, Clone, Debug)]
+pub struct StrokeEndProfile {
+    pub finish_ms: f64,
+    pub record_ms: f64,
+    pub total_ms: f64,
+    pub touched_tiles: usize,
+}
+
 pub struct Engine<G: GpuBackend> {
     pub gpu: Arc<G>,
     pub doc: Painting<G::Texture>,
@@ -199,6 +209,7 @@ pub struct Engine<G: GpuBackend> {
     pub(crate) transform_preview: HashMap<TileKey, G::Texture>,
     pub(crate) stale_preview: HashSet<TileKey>,
     next_revision: u64,
+    pub last_stroke_profile: StrokeEndProfile,
 }
 
 impl<G: GpuBackend> Engine<G> {
@@ -273,6 +284,7 @@ impl<G: GpuBackend> Engine<G> {
             transform_preview: HashMap::new(),
             stale_preview: HashSet::new(),
             next_revision: 2,
+            last_stroke_profile: StrokeEndProfile::default(),
         };
         engine.invalidate();
         Ok(engine)
@@ -801,7 +813,10 @@ impl<G: GpuBackend> Engine<G> {
     }
 
     pub fn end_stroke(&mut self) -> InkResult<()> {
+        let total_start = Instant::now();
+        let mut profile = StrokeEndProfile::default();
         if self.prediction_deadline.take().is_some() { self.mark_canvas_dirty(); }
+        let finish_start = Instant::now();
         if let Some(sampler) = &mut self.sampler {
             let final_dabs = sampler.finish();
             if !final_dabs.is_empty() {
@@ -809,17 +824,25 @@ impl<G: GpuBackend> Engine<G> {
             }
         }
         self.sampler = None;
+        profile.finish_ms = finish_start.elapsed().as_secs_f64() * 1000.0;
         let Some(s) = self.stroke.take() else {
+            profile.total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
+            self.last_stroke_profile = profile;
             return Ok(());
         };
+        profile.touched_tiles = s.touched.len();
         if !s.touched.is_empty() {
             if let Some(layer) = self.doc.layers.get_mut(&s.id) {
                 layer.content_id = Uuid::new_v4();
             }
+            let record_start = Instant::now();
             let label = format!("{}{}", if s.on_mask { "蒙版" } else { "" }, s.tool.title());
             let cost = s.touched.len() * TILE_BYTES;
             self.record(s.before, &label, cost, true)?;
+            profile.record_ms = record_start.elapsed().as_secs_f64() * 1000.0;
         }
+        profile.total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
+        self.last_stroke_profile = profile;
         Ok(())
     }
 

@@ -164,6 +164,26 @@ pub unsafe extern "C" fn inkstone_engine_take_notification(
     })
 }
 
+/// Returns the timing captured by the most recent `end_stroke` as JSON.
+/// Diagnostic only; the caller must free the string with `inkstone_string_free`.
+#[no_mangle]
+pub unsafe extern "C" fn inkstone_engine_take_stroke_profile(
+    engine: *mut InkEngine,
+    out_json: *mut *mut c_char,
+) -> InkStatus {
+    ffi_guard(|| {
+        if engine.is_null() || out_json.is_null() {
+            return Err(InkError::NullPointer("engine or out_json".into()));
+        }
+        let profile = (*engine).inner.lock().last_stroke_profile.clone();
+        *out_json = alloc_c_string(format!(
+            "{{\"finishMs\":{:.3},\"recordMs\":{:.3},\"totalMs\":{:.3},\"touchedTiles\":{}}}",
+            profile.finish_ms, profile.record_ms, profile.total_ms, profile.touched_tiles
+        ));
+        Ok(())
+    })
+}
+
 // ============================================================================
 // 3. D3D12 SwapChainPanel Presentation (G-Sync / VRR Safe)
 // ============================================================================

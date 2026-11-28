@@ -36,7 +36,7 @@ extern "C" {
   #define INKSTONE_API __attribute__((visibility("default")))
 #endif
 
-#define INKSTONE_ABI_VERSION 3u
+#define INKSTONE_ABI_VERSION 4u
 #define INKSTONE_TILE_SIDE 256u
 #define INKSTONE_MAX_CANVAS_SIDE 8192u
 
@@ -450,6 +450,9 @@ INKSTONE_API InkStatus inkstone_engine_trim_memory(InkEngine* engine, InkBool un
 
 /** Pops the next user-facing notification string (or sets *out_message = NULL if none). */
 INKSTONE_API InkStatus inkstone_engine_take_notification(InkEngine* engine, char** out_message);
+
+/* Diagnostic: timing of the most recent end_stroke as JSON. Free with inkstone_string_free. */
+INKSTONE_API InkStatus inkstone_engine_take_stroke_profile(InkEngine* engine, char** out_json);
 
 /* ============================================================================
  * 3. D3D12 SwapChainPanel Presentation (G-Sync / VRR Safe)

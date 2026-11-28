@@ -306,6 +306,10 @@ public static class DebugLog
     public static double MillisecondsSince(long startTicks) =>
         (Clock.ElapsedTicks - startTicks) * 1000.0 / Stopwatch.Frequency;
 
+    /// <summary>Milliseconds between two ticks captured with <see cref="NowTicks"/>.</summary>
+    public static double MillisecondsBetween(long startTicks, long endTicks) =>
+        (endTicks - startTicks) * 1000.0 / Stopwatch.Frequency;
+
     public readonly struct Scope : IDisposable
     {
         private readonly string _category;

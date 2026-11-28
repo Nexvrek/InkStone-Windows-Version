@@ -69,7 +69,7 @@ public sealed unsafe partial class InkStoneSession
             InkStatus status = InkStoneNative.inkstone_doc_capture_recovery(_engine, _checkpointRevision, out snapshot, out revision);
             if (DebugLog.Enabled)
             {
-                DebugLog.Trace("recovery", $"capture 等锁={DebugLog.MillisecondsSince(waitTicks):0.000}ms " +
+                DebugLog.Trace("recovery", $"capture 等锁={DebugLog.MillisecondsBetween(waitTicks, captureTicks):0.000}ms " +
                     $"capture={DebugLog.MillisecondsSince(captureTicks):0.000}ms status={status} revision={revision}");
             }
             if (status != InkStatus.Ok) { ReportCheckpointFailure(); return; }

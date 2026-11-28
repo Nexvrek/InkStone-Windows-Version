@@ -1617,21 +1617,11 @@ public sealed partial class CanvasControl : UserControl
             return;
         }
 
-        // Capture routes moves over sibling controls to SurfacePanel. Use the real hit target for the pen tip.
-        if (point.PointerDeviceType == PointerDeviceType.Pen && _activePointerId == point.PointerId &&
-            !IsSurfaceAtPoint(SurfacePanel.TransformToVisual(null).TransformPoint(p)))
-        {
-            ClearPointerHover();
-            return;
-        }
-
+        // A pen that already captured the surface keeps painting when it crosses a
+        // floating panel, so no XAML hit test is needed here. Running one per pen
+        // move cost 20-26 ms and stalled the input queue (see docs/DIAGNOSTICS.md).
         _hoverPoint = point;
     }
-
-    private bool IsSurfaceAtPoint(Point position) =>
-        XamlRoot is { Content: { } content } root &&
-        ReferenceEquals(VisualTreeHelper.FindElementsInHostCoordinates(position, content, false).FirstOrDefault(), SurfacePanel) &&
-        !VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(p => p.IsLightDismissEnabled || p.Child is ContentDialog);
 
     private void UpdateHoverTipDirection()
     {
